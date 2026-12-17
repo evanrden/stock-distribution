@@ -1,0 +1,27 @@
+{
+  "name": "stock-distribution",
+  "version": "0.1.0",
+  "description": "Moves stock from a central warehouse to stores: expiry-first picking, fair allocation, shipments.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "fastify": "5.12.10",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "embedded-postgres": "18.7.0-beta.19",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}
