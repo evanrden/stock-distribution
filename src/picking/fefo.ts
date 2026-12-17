@@ -10,8 +10,7 @@
  * (like a plain PHP class in a Laravel app/Services folder).
  */
 
-/** Dates are ISO strings like "2027-06-30"; they compare correctly as text. */
-export type IsoDate = string;
+import { addDays, type IsoDate } from "../dates.js";
 
 export interface Batch {
   batchId: number;
@@ -61,14 +60,4 @@ export function pickFefo(batches: readonly Batch[], quantity: number, today: Iso
     left -= take;
   }
   return { picks, shortfall: left };
-}
-
-/** Adds days to an ISO date, in UTC so a time-zone change can never shift the day. */
-export function addDays(date: IsoDate, days: number): IsoDate {
-  const d = new Date(`${date}T00:00:00Z`);
-  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== date) {
-    throw new RangeError(`not a valid date: ${date}`);
-  }
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
 }

@@ -1,0 +1,52 @@
+import { randomUUID } from "node:crypto";
+import { inject } from "vitest";
+import { buildApp } from "../src/app.js";
+import { findMismatches } from "../src/audit/reconcile.js";
+import type { IsoDate } from "../src/dates.js";
+import { createPool } from "../src/db/pool.js";
+
+/** Every test file shares one database, so names must never collide: WH-1A2B3C4D. */
+export function unique(prefix: string): string {
+  return `${prefix}-${randomUUID().slice(0, 8).toUpperCase()}`;
+}
+
+/**
+ * Builds the app against the test database with a fixed "today" the test can move.
+ * `app.inject()` sends fake HTTP requests without opening a port (like Laravel's $this->postJson).
+ */
+export async function testApp(startDay: IsoDate = "2027-01-15") {
+  const pool = createPool(inject("databaseUrl"));
+  let today = startDay;
+  const app = buildApp({ pool, today: () => today });
+  await app.ready();
+
+  const post = (url: string, body: unknown) => app.inject({ method: "POST", url, payload: body as object });
+  const get = (url: string) => app.inject({ method: "GET", url });
+
+  return {
+    app,
+    pool,
+    post,
+    get,
+    setToday(day: IsoDate) {
+      today = day;
+    },
+    /** A warehouse, a store and a product with fresh unique codes. */
+    async basics() {
+      const warehouse = (await post("/locations", { code: unique("WH"), name: "Central warehouse", kind: "WAREHOUSE" })).json();
+      const store = (await post("/locations", { code: unique("ST"), name: "Store", kind: "STORE" })).json();
+      const product = (await post("/products", { sku: unique("SKU"), name: "Matte lipstick 01" })).json();
+      return { warehouse, store, product };
+    },
+    async expectStockToAddUp() {
+      const mismatches = await findMismatches(pool);
+      if (mismatches.length > 0) {
+        throw new Error(`stock does not add up: ${JSON.stringify(mismatches)}`);
+      }
+    },
+    async close() {
+      await app.close();
+      await pool.end();
+    },
+  };
+}

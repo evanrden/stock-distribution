@@ -1,0 +1,12 @@
+import { buildApp } from "./app.js";
+import { todayInJakarta } from "./dates.js";
+import { migrate } from "./db/migrate.js";
+import { createPool } from "./db/pool.js";
+
+// Settings come from the environment (like Laravel's .env), so no password is in the code.
+const pool = createPool(process.env.DATABASE_URL ?? "postgres://postgres@localhost:5432/stock");
+const applied = await migrate(pool);
+const app = buildApp({ pool, today: () => todayInJakarta() }, { logger: true });
+if (applied.length > 0) app.log.info({ applied }, "migrations applied");
+
+await app.listen({ port: Number(process.env.PORT ?? 3000), host: "0.0.0.0" });

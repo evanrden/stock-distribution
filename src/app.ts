@@ -1,0 +1,57 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import type { IsoDate } from "./dates.js";
+import type { Pool } from "./db/pool.js";
+import { HttpError, pgErrorCode, problem } from "./errors.js";
+import { auditRoutes } from "./routes/audit.js";
+import { catalogRoutes } from "./routes/catalog.js";
+import { receiptRoutes } from "./routes/receipts.js";
+import { stockRoutes } from "./routes/stock.js";
+
+export interface Deps {
+  pool: Pool;
+  /** "Today" for business rules (expiry checks). Tests replace it with a fixed day. */
+  today: () => IsoDate;
+}
+
+export function buildApp(deps: Deps, options: { logger?: boolean } = {}): FastifyInstance {
+  const app = Fastify({
+    logger: options.logger ?? false,
+    ajv: {
+      customOptions: {
+        // Fastify's default is to "coerce": {"quantity": "50"} becomes 50 and 2.5 can slip into an
+        // integer field. For stock counts that guessing hides client bugs, so types must match exactly.
+        coerceTypes: false,
+        // ...and unknown fields are an error instead of being dropped without a word.
+        removeAdditional: false,
+      },
+    },
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    const send = (status: number, title: string, detail: string) =>
+      reply.status(status).type("application/problem+json").send(problem(status, title, detail));
+
+    if (error instanceof HttpError) {
+      return send(error.status, error.status === 404 ? "Not Found" : "Unprocessable Content", error.message);
+    }
+    if (error instanceof Error && "validation" in error && error.validation) {
+      return send(400, "Bad Request", error.message);
+    }
+    if (pgErrorCode(error) === "23505") {
+      return send(409, "Conflict", "That already exists");
+    }
+    const status = (error as { statusCode?: number }).statusCode;
+    if (status !== undefined && status >= 400 && status < 500) {
+      // e.g. a body that isn't valid JSON
+      return send(status, "Bad Request", (error as Error).message);
+    }
+    request.log.error(error);
+    return send(500, "Internal Server Error", "Something went wrong");
+  });
+
+  catalogRoutes(app, deps);
+  receiptRoutes(app, deps);
+  stockRoutes(app, deps);
+  auditRoutes(app, deps);
+  return app;
+}

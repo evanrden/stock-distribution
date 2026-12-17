@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { addDays, type Batch, pickFefo } from "../src/picking/fefo.js";
+import { addDays, isIsoDate, todayInJakarta } from "../src/dates.js";
+import { type Batch, pickFefo } from "../src/picking/fefo.js";
 
 const TODAY = "2027-01-15";
 const SHELF_LIFE = 90; // a batch must still be good on 15 April 2027
@@ -101,5 +102,16 @@ describe("addDays", () => {
   it("rejects dates that don't exist", () => {
     expect(() => addDays("2027-02-30", 1)).toThrow(RangeError);
     expect(() => addDays("not a date", 1)).toThrow(RangeError);
+    expect(isIsoDate("2028-02-29")).toBe(true);
+    expect(isIsoDate("2027-02-29")).toBe(false);
+    expect(isIsoDate("2027-1-5")).toBe(false);
+  });
+});
+
+describe("todayInJakarta", () => {
+  it("uses Jakarta's date, not the server's (UTC) date", () => {
+    // 20:00 UTC on 14 January is already 03:00 on 15 January in Jakarta (UTC+7).
+    expect(todayInJakarta(new Date("2027-01-14T20:00:00Z"))).toBe("2027-01-15");
+    expect(todayInJakarta(new Date("2027-01-14T16:59:00Z"))).toBe("2027-01-14");
   });
 });
