@@ -21,3 +21,49 @@ jobs:
       - run: npm run typecheck
       # The tests start their own PostgreSQL 18 (embedded-postgres), so no database service is needed.
       - run: npm test
+
+  docker:
+    # Builds the image, starts it with PostgreSQL through docker compose, and checks it from outside.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Build and start (waits until both containers report healthy)
+        run: docker compose up --detach --build --wait --wait-timeout 180
+
+      - name: The app does not run as root
+        run: |
+          uid=$(docker compose exec -T api id -u)
+          echo "user id inside the container: $uid"
+          test "$uid" != "0"
+
+      - name: Smoke test over real HTTP
+        run: node scripts/smoke.ts http://localhost:3000
+
+      - name: Image size
+        run: docker image ls --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | grep stock-distribution
+
+      - name: Stops cleanly on docker stop (SIGTERM)
+        run: |
+          curl --fail --silent http://localhost:3000/locations > before.json
+          docker compose stop api
+          docker compose logs api | grep "SIGTERM received"
+          code=$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet api)")
+          echo "exit code: $code"
+          test "$code" = "0"
+
+      - name: Keeps its data when both containers are removed and recreated (the volume)
+        run: |
+          docker compose down
+          docker compose up --detach --wait --wait-timeout 120
+          curl --fail --silent http://localhost:3000/locations > after.json
+          cmp before.json after.json && echo "same locations as before the restart"
+          curl --fail --silent http://localhost:3000/audit/stock | grep '"ok":true'
+          node scripts/smoke.ts http://localhost:3000
+
+      - name: Logs if anything failed
+        if: failure()
+        run: docker compose logs

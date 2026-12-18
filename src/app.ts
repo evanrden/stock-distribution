@@ -4,6 +4,7 @@ import type { Pool } from "./db/pool.js";
 import { HttpError, pgErrorCode, problem } from "./errors.js";
 import { auditRoutes } from "./routes/audit.js";
 import { catalogRoutes } from "./routes/catalog.js";
+import { healthRoutes } from "./routes/health.js";
 import { receiptRoutes } from "./routes/receipts.js";
 import { requestRoutes } from "./routes/requests.js";
 import { shipmentRoutes } from "./routes/shipments.js";
@@ -82,6 +83,7 @@ export function buildApp(deps: Deps, options: AppOptions = {}): FastifyInstance 
       .send(problem(404, "Not Found", `there is no ${request.method} ${request.url.split("?")[0]}`)),
   );
 
+  healthRoutes(app, deps);
   catalogRoutes(app, deps);
   receiptRoutes(app, deps);
   stockRoutes(app, deps);

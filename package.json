@@ -10,6 +10,9 @@
   "scripts": {
     "start": "tsx src/server.ts",
     "db": "tsx scripts/local-db.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start:dist": "node dist/server.js",
+    "smoke": "node scripts/smoke.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

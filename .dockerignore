@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+.git
+.github
+.pg-local
+.pg-test
+test
+scripts
+*.log
+.env
+README.md
