@@ -19,13 +19,19 @@ describe("allocation runs at the same moment", () => {
   it("8 runs at once promise every unit once: 100 units, 60/50/40 asked, 40/33/27 given", async () => {
     const { warehouse, store, product } = await t.basics();
     const stores = [store, await t.store("B"), await t.store("C")];
-    await t.receive(warehouse.id, product.id, "LOT", "2027-12-31", 100);
+    const lot = await t.receive(warehouse.id, product.id, "LOT", "2027-12-31", 100);
     const requests = [];
     for (const [i, quantity] of [60, 50, 40].entries()) {
       requests.push(await t.request(stores[i]!.id, [{ productId: product.id, quantity }]));
     }
 
-    const runs = await Promise.all(Array.from({ length: 8 }, () => t.allocate(warehouse.id, product.id)));
+    // All 8 runs pile up behind a lock on the shelf, then go together.
+    const runs = await t.allAtOnce(
+      "SELECT 1 FROM stock WHERE location_id = $1 AND batch_id = $2 FOR UPDATE",
+      [warehouse.id, lot.batchId],
+      8,
+      () => Array.from({ length: 8 }, () => t.allocate(warehouse.id, product.id)),
+    );
     expect(statuses(runs)).toEqual(Array(8).fill(200));
 
     // Exactly one run allocated the three lines; the other seven found nothing waiting.
@@ -40,6 +46,7 @@ describe("allocation runs at the same moment", () => {
     await t.receive(warehouse.id, product.id, "LOT", "2027-12-31", 100);
     const stores = [store, await t.store("B"), await t.store("C"), await t.store("D")];
 
+    await t.warmUp();
     const work: Promise<{ statusCode: number }>[] = [];
     for (let i = 0; i < 20; i++) {
       work.push(t.post("/requests", { storeId: stores[i % 4]!.id, lines: [{ productId: product.id, quantity: 7 + i }] }));
@@ -64,10 +71,55 @@ describe("allocation runs at the same moment", () => {
     const shipment = (await t.post("/shipments", { warehouseId: warehouse.id, storeId: store.id })).json();
     await t.request(other.id, [{ productId: product.id, quantity: 40 }]);
 
+    await t.warmUp();
     const [dispatched, allocated] = await Promise.all([t.post(`/shipments/${shipment.id}/dispatch`, {}), t.allocate(warehouse.id, product.id)]);
     expect(dispatched.statusCode).toBe(200);
     expect(allocated.json().lines).toMatchObject([{ allocated: 30 }]);
     expect((await t.get(`/products/${product.id}/stock`)).json()).toMatchObject({ total: 30, reserved: 30, inTransit: 20 });
+    await t.expectStockToAddUp();
+  });
+});
+
+describe("no deadlocks", () => {
+  it("an allocation and a dispatch that need the same two shelves in opposite orders both finish", async () => {
+    const { warehouse, store, product } = await t.basics();
+    const other = await t.store("Other");
+    const late = await t.receive(warehouse.id, product.id, "LATE", "2027-12-31", 60); // lower batch id
+    await t.receive(warehouse.id, product.id, "SOON", "2027-06-30", 40); // higher batch id, expires first
+
+    // Get both batches onto one shipment. On 1 April, SOON (30 June) has under 90 days left,
+    // so that request is filled from LATE; back in January the next one is filled from SOON.
+    t.setToday("2027-04-01");
+    await t.request(store.id, [{ productId: product.id, quantity: 5 }]);
+    await t.allocate(warehouse.id, product.id);
+    t.setToday("2027-01-15");
+    await t.request(store.id, [{ productId: product.id, quantity: 5 }]);
+    await t.allocate(warehouse.id, product.id);
+    const shipment = (await t.post("/shipments", { warehouseId: warehouse.id, storeId: store.id })).json();
+    expect(shipment.lines.map((l: { batchCode: string }) => l.batchCode).sort()).toEqual(["LATE", "SOON"]);
+    await t.request(other.id, [{ productId: product.id, quantity: 50 }]); // needs SOON's last 35, then 15 of LATE
+
+    // Dispatch changes shelves in batch id order (LATE, then SOON); allocation reserves in expiry
+    // order (SOON, then LATE). Hold LATE so dispatch stops there first, then allocation arrives
+    // having already taken SOON. Without a fixed locking order they would now wait for each
+    // other forever, and Postgres would cancel one of them (a deadlock).
+    await t.warmUp(4);
+    const gate = await t.pool.connect();
+    try {
+      await gate.query("BEGIN");
+      await gate.query("SELECT 1 FROM stock WHERE location_id = $1 AND batch_id = $2 FOR UPDATE", [warehouse.id, late.batchId]);
+      const dispatched = t.post(`/shipments/${shipment.id}/dispatch`, {});
+      await t.waitForLockWaiters(1);
+      const allocated = t.allocate(warehouse.id, product.id);
+      await t.waitForLockWaiters(2);
+      await gate.query("ROLLBACK");
+
+      const [d, a] = await Promise.all([dispatched, allocated]);
+      expect([d.statusCode, a.statusCode]).toEqual([200, 200]);
+      expect(a.json().lines).toMatchObject([{ allocated: 50 }]);
+    } finally {
+      gate.release();
+    }
     await t.expectStockToAddUp();
   });
 });
@@ -83,8 +135,13 @@ describe("shipment steps pressed several times at once", () => {
   }
 
   it("5 dispatches at once: one goes through, four get 409, stock leaves the shelf once", async () => {
-    const { product, shipment } = await shipmentOnItsWay();
-    const results = await Promise.all(Array.from({ length: 5 }, () => t.post(`/shipments/${shipment.id}/dispatch`, {})));
+    const { warehouse, product, batch, shipment } = await shipmentOnItsWay();
+    const results = await t.allAtOnce(
+      "SELECT 1 FROM stock WHERE location_id = $1 AND batch_id = $2 FOR UPDATE",
+      [warehouse.id, batch.batchId],
+      5,
+      () => Array.from({ length: 5 }, () => t.post(`/shipments/${shipment.id}/dispatch`, {})),
+    );
     expect(statuses(results)).toEqual([200, 409, 409, 409, 409]);
     expect((await t.get(`/products/${product.id}/stock`)).json()).toMatchObject({ total: 20, inTransit: 10 });
     await t.expectStockToAddUp();
@@ -94,7 +151,9 @@ describe("shipment steps pressed several times at once", () => {
     const { store, product, batch, shipment } = await shipmentOnItsWay();
     await t.post(`/shipments/${shipment.id}/dispatch`, {});
     const count = { lines: [{ batchId: batch.batchId, received: 10 }] };
-    const results = await Promise.all(Array.from({ length: 5 }, () => t.post(`/shipments/${shipment.id}/receive`, count)));
+    const results = await t.allAtOnce("SELECT 1 FROM shipment_lines WHERE shipment_id = $1 FOR UPDATE", [shipment.id], 5, () =>
+      Array.from({ length: 5 }, () => t.post(`/shipments/${shipment.id}/receive`, count)),
+    );
     expect(statuses(results)).toEqual([200, 409, 409, 409, 409]);
     const atStore = (await t.get(`/products/${product.id}/stock`)).json().locations.find((l: { locationId: number }) => l.locationId === store.id);
     expect(atStore.quantity).toBe(10);
@@ -107,7 +166,10 @@ describe("shipment steps pressed several times at once", () => {
     await t.request(store.id, [{ productId: product.id, quantity: 10 }]);
     await t.allocate(warehouse.id, product.id);
     const body = { warehouseId: warehouse.id, storeId: store.id };
-    const results = await Promise.all([t.post("/shipments", body), t.post("/shipments", body)]);
+    const results = await t.allAtOnce("SELECT 1 FROM reservations WHERE location_id = $1 FOR UPDATE", [warehouse.id], 2, () => [
+      t.post("/shipments", body),
+      t.post("/shipments", body),
+    ]);
     expect(statuses(results)).toEqual([201, 422]);
     await t.expectStockToAddUp();
   });

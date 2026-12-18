@@ -34,7 +34,11 @@ describe("Idempotency-Key on POST /requests", () => {
     const body = { storeId: store.id, lines: [{ productId: product.id, quantity: 3 }] };
     const key = randomUUID();
 
-    const results = await Promise.all(Array.from({ length: 8 }, () => send(body, key)));
+    // Holding the store's row makes the first copy stop just after claiming the key, so the
+    // other seven arrive while it is still unfinished.
+    const results = await t.allAtOnce("SELECT 1 FROM locations WHERE id = $1 FOR UPDATE", [store.id], 8, () =>
+      Array.from({ length: 8 }, () => send(body, key)),
+    );
     expect(results.map((r) => r.statusCode).sort()).toEqual([200, 200, 200, 200, 200, 200, 200, 201]);
     expect(new Set(results.map((r) => r.json().id)).size).toBe(1);
     expect(await requestsOf(store.id)).toBe(1);
@@ -88,6 +92,7 @@ describe("the other writes are safe to retry without a key", () => {
   it("a supplier delivery sent twice: the batch code is unique, so the second is a 409 and stock is counted once", async () => {
     const { warehouse, product } = await t.basics();
     const body = { warehouseId: warehouse.id, productId: product.id, batchCode: "RETRY-1", expiresOn: "2027-12-31", quantity: 40 };
+    await t.warmUp();
     const results = await Promise.all([t.post("/receipts", body), t.post("/receipts", body), t.post("/receipts", body)]);
     expect(results.map((r) => r.statusCode).sort()).toEqual([201, 409, 409]);
     expect((await t.get(`/products/${product.id}/stock`)).json().total).toBe(40);

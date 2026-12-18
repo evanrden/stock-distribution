@@ -56,6 +56,50 @@ export async function testApp(startDay: IsoDate = "2027-01-15", options: { lockT
     async allocate(warehouseId: number, productId: number) {
       return post("/allocations", { warehouseId, productId });
     },
+    /**
+     * Opens `n` database connections before a test sends requests at the same moment. Without
+     * this, the first request reuses an open connection and finishes in a few milliseconds while
+     * the others are still connecting, so they never really overlap (a real, busy server already
+     * has its connections open).
+     */
+    async warmUp(n = 8) {
+      const clients = await Promise.all(Array.from({ length: n }, () => pool.connect()));
+      for (const client of clients) client.release();
+    },
+    /**
+     * Makes "at the same moment" certain instead of lucky. Holds a row lock (`lockSql`) on its own
+     * connection, starts the requests, waits until `waiting` sessions are stuck behind a lock in
+     * PostgreSQL, then lets go, so they all reach the shared rows together.
+     *
+     * Without this the first request can finish before the others have started, and a test can
+     * pass even with the locking removed from the code (this happened while building it).
+     */
+    async allAtOnce<T>(lockSql: string, params: unknown[], waiting: number, fire: () => Promise<T>[]): Promise<T[]> {
+      await this.warmUp(waiting + 1);
+      const gate = await pool.connect();
+      try {
+        await gate.query("BEGIN");
+        await gate.query(lockSql, params);
+        const pending = Promise.all(fire());
+        await this.waitForLockWaiters(waiting);
+        await gate.query("ROLLBACK");
+        return await pending;
+      } finally {
+        gate.release();
+      }
+    },
+    /** Waits (up to 3 s) until at least `n` database sessions are stuck waiting for a lock. */
+    async waitForLockWaiters(n: number) {
+      // Polled on the pool, not inside the gate's transaction: there pg_stat_activity is a frozen snapshot.
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const { rows } = await pool.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        );
+        if ((rows[0]?.n ?? 0) >= n) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    },
     async expectStockToAddUp() {
       const result = await audit(pool);
       if (!result.ok) {
