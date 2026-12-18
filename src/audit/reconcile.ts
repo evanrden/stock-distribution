@@ -131,7 +131,7 @@ async function checkReservations(db: Db): Promise<string[]> {
   const lines = await db.query<{ id: number; allocated: number | null; in_reservations: number }>(
     `SELECT rl.id, rl.allocated, coalesce(sum(r.quantity), 0) AS in_reservations
      FROM request_lines rl
-     LEFT JOIN reservations r ON r.request_line_id = rl.id
+     LEFT JOIN reservations r ON r.request_line_id = rl.id AND r.status <> 'RELEASED'
      GROUP BY rl.id
      HAVING coalesce(rl.allocated, 0) <> coalesce(sum(r.quantity), 0)
      ORDER BY rl.id`,

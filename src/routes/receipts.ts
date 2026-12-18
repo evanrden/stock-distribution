@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { idSchema } from "../ids.js";
 import type { Deps } from "../app.js";
 import { isIsoDate } from "../dates.js";
 import { inTransaction } from "../db/transaction.js";
@@ -9,9 +10,9 @@ const newReceipt = {
   required: ["warehouseId", "productId", "batchCode", "expiresOn", "quantity"],
   additionalProperties: false,
   properties: {
-    warehouseId: { type: "integer", minimum: 1 },
-    productId: { type: "integer", minimum: 1 },
-    batchCode: { type: "string", minLength: 1, maxLength: 40 },
+    warehouseId: idSchema,
+    productId: idSchema,
+    batchCode: { type: "string", minLength: 1, maxLength: 40, pattern: "\\S" },
     expiresOn: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
     quantity: { type: "integer", minimum: 1, maximum: 1_000_000 },
   },

@@ -5,14 +5,14 @@ import { allocateProduct } from "../allocation/allocate.js";
 import type { Pool, PoolClient } from "../db/pool.js";
 import { inTransaction } from "../db/transaction.js";
 import { HttpError, notAllowed, notFound, pgConstraint, pgErrorCode } from "../errors.js";
-import { parseId } from "../ids.js";
+import { idSchema, parseId } from "../ids.js";
 
 const newRequest = {
   type: "object",
   required: ["storeId", "lines"],
   additionalProperties: false,
   properties: {
-    storeId: { type: "integer", minimum: 1 },
+    storeId: idSchema,
     lines: {
       type: "array",
       minItems: 1,
@@ -22,7 +22,7 @@ const newRequest = {
         required: ["productId", "quantity"],
         additionalProperties: false,
         properties: {
-          productId: { type: "integer", minimum: 1 },
+          productId: idSchema,
           quantity: { type: "integer", minimum: 1, maximum: 100_000 },
         },
       },
@@ -35,8 +35,8 @@ const newAllocation = {
   required: ["warehouseId", "productId"],
   additionalProperties: false,
   properties: {
-    warehouseId: { type: "integer", minimum: 1 },
-    productId: { type: "integer", minimum: 1 },
+    warehouseId: idSchema,
+    productId: idSchema,
   },
 } as const;
 
@@ -174,7 +174,7 @@ async function loadRequest(db: Pool | PoolClient, requestId: number) {
      FROM reservations r
      JOIN request_lines rl ON rl.id = r.request_line_id
      JOIN batches b ON b.id = r.batch_id
-     WHERE rl.request_id = $1
+     WHERE rl.request_id = $1 AND r.status <> 'RELEASED'
      ORDER BY r.request_line_id, b.expires_on, r.batch_id`,
     [requestId],
   );

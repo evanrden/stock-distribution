@@ -10,7 +10,7 @@ const newLocation = {
   additionalProperties: false,
   properties: {
     code: { type: "string", pattern: "^[A-Z0-9-]{2,20}$" },
-    name: { type: "string", minLength: 1, maxLength: 100 },
+    name: { type: "string", minLength: 1, maxLength: 100, pattern: "\\S" }, // at least one non-space
     kind: { enum: ["WAREHOUSE", "STORE"] },
   },
 } as const;
@@ -21,7 +21,7 @@ const newProduct = {
   additionalProperties: false,
   properties: {
     sku: { type: "string", pattern: "^[A-Z0-9-]{3,30}$" },
-    name: { type: "string", minLength: 1, maxLength: 200 },
+    name: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" },
   },
 } as const;
 

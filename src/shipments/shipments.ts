@@ -1,7 +1,8 @@
+import { addDays, type IsoDate } from "../dates.js";
 import type { Pool, PoolClient } from "../db/pool.js";
 import { conflict, HttpError, notAllowed, notFound } from "../errors.js";
 
-type Status = "PICKED" | "IN_TRANSIT" | "RECEIVED";
+type Status = "PICKED" | "IN_TRANSIT" | "RECEIVED" | "CANCELLED";
 
 /**
  * PICKED: gathers everything reserved for `storeId` at `warehouseId` that isn't on a shipment
@@ -49,11 +50,29 @@ export async function createShipment(db: PoolClient, warehouseId: number, storeI
   return shipmentId;
 }
 
-/** IN_TRANSIT: the units leave the warehouse shelf and are on the road. */
-export async function dispatchShipment(db: PoolClient, shipmentId: number): Promise<void> {
+/**
+ * IN_TRANSIT: the units leave the warehouse shelf and are on the road.
+ *
+ * Shelf life is checked again here: a batch that was fine when it was allocated can fall under
+ * the minimum while the shipment waits to leave, and the store couldn't sell it.
+ */
+export async function dispatchShipment(db: PoolClient, shipmentId: number, today: IsoDate, minShelfLifeDays: number): Promise<void> {
   const shipment = await lockShipment(db, shipmentId);
   if (shipment.status !== "PICKED") {
-    throw conflict(`shipment ${shipmentId} has already been dispatched`);
+    throw conflict(`shipment ${shipmentId} is ${shipment.status.toLowerCase().replace("_", " ")}, so it can't be dispatched`);
+  }
+  const tooShort = await db.query<{ batch_code: string; expires_on: string }>(
+    `SELECT b.batch_code, b.expires_on
+     FROM shipment_lines sl JOIN batches b ON b.id = sl.batch_id
+     WHERE sl.shipment_id = $1 AND b.expires_on <= $2
+     ORDER BY b.expires_on, b.id`,
+    [shipmentId, addDays(today, minShelfLifeDays)],
+  );
+  if (tooShort.rows.length > 0) {
+    const batches = tooShort.rows.map((b) => `${b.batch_code} (expires ${b.expires_on})`).join(", ");
+    throw notAllowed(
+      `batch ${batches} now has under ${minShelfLifeDays} days left; cancel this shipment (POST /shipments/${shipmentId}/cancel) and allocate again`,
+    );
   }
   const lines = await db.query<{ batch_id: number; quantity: number }>(
     "SELECT batch_id, quantity FROM shipment_lines WHERE shipment_id = $1 ORDER BY batch_id",
@@ -125,6 +144,35 @@ export async function receiveShipment(db: PoolClient, shipmentId: number, counts
   await db.query("UPDATE shipments SET status = 'RECEIVED', received_at = now() WHERE id = $1", [shipmentId]);
 }
 
+/**
+ * CANCELLED: a picked shipment that won't leave. Nothing has moved yet, so its reservations are
+ * simply released: the units become free stock again, and each request line keeps only what is
+ * still reserved for it. The store can ask again for what it didn't get.
+ */
+export async function cancelShipment(db: PoolClient, shipmentId: number): Promise<void> {
+  const shipment = await lockShipment(db, shipmentId);
+  if (shipment.status !== "PICKED") {
+    throw conflict(`shipment ${shipmentId} is ${shipment.status.toLowerCase().replace("_", " ")}; only a picked shipment can be cancelled`);
+  }
+  // Shelves in batch id order, the same order as dispatch and allocation (no deadlocks).
+  const reservations = await db.query<{ id: number; request_line_id: number; batch_id: number; quantity: number }>(
+    `SELECT id, request_line_id, batch_id, quantity FROM reservations
+     WHERE shipment_id = $1 AND status = 'RESERVED'
+     ORDER BY batch_id, id`,
+    [shipmentId],
+  );
+  for (const r of reservations.rows) {
+    await db.query("UPDATE stock SET reserved = reserved - $3 WHERE location_id = $1 AND batch_id = $2", [
+      shipment.from_location_id,
+      r.batch_id,
+      r.quantity,
+    ]);
+    await db.query("UPDATE request_lines SET allocated = allocated - $2 WHERE id = $1", [r.request_line_id, r.quantity]);
+  }
+  await db.query("UPDATE reservations SET status = 'RELEASED' WHERE shipment_id = $1 AND status = 'RESERVED'", [shipmentId]);
+  await db.query("UPDATE shipments SET status = 'CANCELLED', cancelled_at = now() WHERE id = $1", [shipmentId]);
+}
+
 interface LockedShipment {
   id: number;
   status: Status;
@@ -162,9 +210,10 @@ export async function loadShipment(db: Pool | PoolClient, shipmentId: number) {
     created_at: Date;
     dispatched_at: Date | null;
     received_at: Date | null;
+    cancelled_at: Date | null;
   }>(
     `SELECT s.id, s.status, f.id AS from_id, f.code AS from_code, t.id AS to_id, t.code AS to_code,
-            s.created_at, s.dispatched_at, s.received_at
+            s.created_at, s.dispatched_at, s.received_at, s.cancelled_at
      FROM shipments s
      JOIN locations f ON f.id = s.from_location_id
      JOIN locations t ON t.id = s.to_location_id
@@ -191,6 +240,7 @@ export async function loadShipment(db: Pool | PoolClient, shipmentId: number) {
     createdAt: s.created_at,
     dispatchedAt: s.dispatched_at,
     receivedAt: s.received_at,
+    cancelledAt: s.cancelled_at,
     lines: lines.rows.map((l) => ({
       batchId: l.batch_id,
       sku: l.sku,

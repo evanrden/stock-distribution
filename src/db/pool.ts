@@ -26,7 +26,14 @@ export interface PoolOptions {
 }
 
 export function createPool(connectionString: string, options: PoolOptions = {}): pg.Pool {
-  return new pg.Pool({ connectionString, max: 10, lock_timeout: options.lockTimeoutMs ?? 5000 });
+  const pool = new pg.Pool({ connectionString, max: 10, lock_timeout: options.lockTimeoutMs ?? 5000 });
+  // When an idle connection drops (database restart, network blip), pg emits "error" on the pool.
+  // An "error" event nobody listens to makes Node stop the whole process. The pool has already
+  // thrown the broken connection away and opens a new one when needed, so logging is enough.
+  pool.on("error", (error) => {
+    console.error("database connection lost while idle; the pool will reconnect:", error.message);
+  });
+  return pool;
 }
 
 export type { Pool, PoolClient } from "pg";

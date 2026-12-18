@@ -2,16 +2,16 @@ import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.js";
 import { inTransaction } from "../db/transaction.js";
 import { notFound } from "../errors.js";
-import { parseId } from "../ids.js";
-import { type Count, createShipment, dispatchShipment, loadShipment, receiveShipment } from "../shipments/shipments.js";
+import { idSchema, parseId } from "../ids.js";
+import { cancelShipment, type Count, createShipment, dispatchShipment, loadShipment, receiveShipment } from "../shipments/shipments.js";
 
 const newShipment = {
   type: "object",
   required: ["warehouseId", "storeId"],
   additionalProperties: false,
   properties: {
-    warehouseId: { type: "integer", minimum: 1 },
-    storeId: { type: "integer", minimum: 1 },
+    warehouseId: idSchema,
+    storeId: idSchema,
   },
 } as const;
 
@@ -29,7 +29,7 @@ const storeCount = {
         required: ["batchId", "received"],
         additionalProperties: false,
         properties: {
-          batchId: { type: "integer", minimum: 1 },
+          batchId: idSchema,
           received: { type: "integer", minimum: 0, maximum: 1_000_000 },
         },
       },
@@ -37,7 +37,7 @@ const storeCount = {
   },
 } as const;
 
-export function shipmentRoutes(app: FastifyInstance, { pool }: Deps): void {
+export function shipmentRoutes(app: FastifyInstance, { pool, today, minShelfLifeDays }: Deps): void {
   const view = async (id: number) => {
     const shipment = await loadShipment(pool, id);
     if (!shipment) throw notFound(`shipment ${id} does not exist`);
@@ -54,7 +54,13 @@ export function shipmentRoutes(app: FastifyInstance, { pool }: Deps): void {
 
   app.post<{ Params: { id: string } }>("/shipments/:id/dispatch", async (request) => {
     const id = parseId(request.params.id, "shipment");
-    await inTransaction(pool, (db) => dispatchShipment(db, id));
+    await inTransaction(pool, (db) => dispatchShipment(db, id, today(), minShelfLifeDays));
+    return view(id);
+  });
+
+  app.post<{ Params: { id: string } }>("/shipments/:id/cancel", async (request) => {
+    const id = parseId(request.params.id, "shipment");
+    await inTransaction(pool, (db) => cancelShipment(db, id));
     return view(id);
   });
 

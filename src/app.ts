@@ -69,6 +69,13 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     return send(500, "Internal Server Error", "Something went wrong");
   });
 
+  app.setNotFoundHandler((request, reply) =>
+    reply
+      .status(404)
+      .type("application/problem+json")
+      .send(problem(404, "Not Found", `there is no ${request.method} ${request.url.split("?")[0]}`)),
+  );
+
   catalogRoutes(app, deps);
   receiptRoutes(app, deps);
   stockRoutes(app, deps);
