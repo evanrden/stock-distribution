@@ -194,7 +194,7 @@ describe("database guard", () => {
       await db.query("UPDATE stock SET reserved = 3 WHERE location_id = $1 AND batch_id = $2", [warehouse.id, batch.batchId]);
       const result = await audit(db);
       expect(result.ok).toBe(false);
-      expect(result.reservationProblems).toContain(`location ${warehouse.id} batch ${batch.batchId}: 3 marked reserved, 4 in reservations`);
+      expect(result.problems).toContain(`location ${warehouse.id} batch ${batch.batchId}: 3 marked reserved, 4 in reservations`);
       await db.query("ROLLBACK");
     } finally {
       db.release();

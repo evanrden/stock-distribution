@@ -1,0 +1,70 @@
+import type { FastifyInstance } from "fastify";
+import type { Deps } from "../app.js";
+import { inTransaction } from "../db/transaction.js";
+import { notFound } from "../errors.js";
+import { parseId } from "../ids.js";
+import { type Count, createShipment, dispatchShipment, loadShipment, receiveShipment } from "../shipments/shipments.js";
+
+const newShipment = {
+  type: "object",
+  required: ["warehouseId", "storeId"],
+  additionalProperties: false,
+  properties: {
+    warehouseId: { type: "integer", minimum: 1 },
+    storeId: { type: "integer", minimum: 1 },
+  },
+} as const;
+
+const storeCount = {
+  type: "object",
+  required: ["lines"],
+  additionalProperties: false,
+  properties: {
+    lines: {
+      type: "array",
+      minItems: 1,
+      maxItems: 500,
+      items: {
+        type: "object",
+        required: ["batchId", "received"],
+        additionalProperties: false,
+        properties: {
+          batchId: { type: "integer", minimum: 1 },
+          received: { type: "integer", minimum: 0, maximum: 1_000_000 },
+        },
+      },
+    },
+  },
+} as const;
+
+export function shipmentRoutes(app: FastifyInstance, { pool }: Deps): void {
+  const view = async (id: number) => {
+    const shipment = await loadShipment(pool, id);
+    if (!shipment) throw notFound(`shipment ${id} does not exist`);
+    return shipment;
+  };
+
+  app.post<{ Body: { warehouseId: number; storeId: number } }>("/shipments", { schema: { body: newShipment } }, async (request, reply) => {
+    const { warehouseId, storeId } = request.body;
+    const id = await inTransaction(pool, (db) => createShipment(db, warehouseId, storeId));
+    return reply.status(201).send(await view(id));
+  });
+
+  app.get<{ Params: { id: string } }>("/shipments/:id", async (request) => view(parseId(request.params.id, "shipment")));
+
+  app.post<{ Params: { id: string } }>("/shipments/:id/dispatch", async (request) => {
+    const id = parseId(request.params.id, "shipment");
+    await inTransaction(pool, (db) => dispatchShipment(db, id));
+    return view(id);
+  });
+
+  app.post<{ Params: { id: string }; Body: { lines: Count[] } }>(
+    "/shipments/:id/receive",
+    { schema: { body: storeCount } },
+    async (request) => {
+      const id = parseId(request.params.id, "shipment");
+      await inTransaction(pool, (db) => receiveShipment(db, id, request.body.lines));
+      return view(id);
+    },
+  );
+}

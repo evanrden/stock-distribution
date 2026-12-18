@@ -70,7 +70,7 @@ describe("database rules (the second guard, if the code ever has a bug)", () => 
   it("the audit sees a batch whose stock row is missing", async () => {
     await inRollback(async (db) => {
       const { batchId } = await aBatch(db, 7);
-      expect(await findMismatches(db)).toContainEqual({ batchId, received: 7, onHand: 0, inMovements: 0 });
+      expect(await findMismatches(db)).toContainEqual({ batchId, received: 7, onHand: 0, inTransit: 0, lost: 0 });
     });
   });
 });

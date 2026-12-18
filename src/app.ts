@@ -6,7 +6,15 @@ import { auditRoutes } from "./routes/audit.js";
 import { catalogRoutes } from "./routes/catalog.js";
 import { receiptRoutes } from "./routes/receipts.js";
 import { requestRoutes } from "./routes/requests.js";
+import { shipmentRoutes } from "./routes/shipments.js";
 import { stockRoutes } from "./routes/stock.js";
+
+const TITLES: Record<number, string> = {
+  400: "Bad Request",
+  404: "Not Found",
+  409: "Conflict",
+  422: "Unprocessable Content",
+};
 
 export interface Deps {
   pool: Pool;
@@ -35,7 +43,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
       reply.status(status).type("application/problem+json").send(problem(status, title, detail));
 
     if (error instanceof HttpError) {
-      return send(error.status, error.status === 404 ? "Not Found" : "Unprocessable Content", error.message);
+      return send(error.status, TITLES[error.status] ?? "Error", error.message);
     }
     if (error instanceof Error && "validation" in error && error.validation) {
       return send(400, "Bad Request", error.message);
@@ -56,6 +64,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
   receiptRoutes(app, deps);
   stockRoutes(app, deps);
   requestRoutes(app, deps);
+  shipmentRoutes(app, deps);
   auditRoutes(app, deps);
   return app;
 }

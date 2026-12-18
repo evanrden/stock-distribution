@@ -49,6 +49,16 @@ export function stockRoutes(app: FastifyInstance, { pool }: Deps): void {
       place.reserved += r.reserved;
       place.batches.push({ batchId: r.batch_id, batchCode: r.batch_code, expiresOn: r.expires_on, quantity: r.quantity, reserved: r.reserved });
     }
+    // Units that have left the warehouse but not reached a store, and units counted short on arrival.
+    const road = await pool.query<{ in_transit: number; lost: number }>(
+      `SELECT coalesce(sum(sl.quantity) FILTER (WHERE s.status = 'IN_TRANSIT'), 0) AS in_transit,
+              coalesce(sum(sl.quantity - sl.received) FILTER (WHERE s.status = 'RECEIVED'), 0) AS lost
+       FROM shipment_lines sl
+       JOIN shipments s ON s.id = sl.shipment_id
+       JOIN batches b ON b.id = sl.batch_id
+       WHERE b.product_id = $1`,
+      [productId],
+    );
     const p = product.rows[0]!;
     return {
       productId: p.id,
@@ -56,6 +66,8 @@ export function stockRoutes(app: FastifyInstance, { pool }: Deps): void {
       name: p.name,
       total: rows.reduce((sum, r) => sum + r.quantity, 0),
       reserved: rows.reduce((sum, r) => sum + r.reserved, 0),
+      inTransit: road.rows[0]?.in_transit ?? 0,
+      lost: road.rows[0]?.lost ?? 0,
       locations: [...locations.values()],
     };
   });

@@ -10,6 +10,9 @@ export class HttpError extends Error {
 
 export const notFound = (message: string) => new HttpError(404, message);
 
+/** 409: the request clashes with the current state, e.g. dispatching a shipment twice. */
+export const conflict = (message: string) => new HttpError(409, message);
+
 /** 422: the request is well formed, but the rules don't allow it. */
 export const notAllowed = (message: string) => new HttpError(422, message);
 

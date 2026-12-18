@@ -176,7 +176,7 @@ describe("GET /products/:id/stock", () => {
 
 describe("GET /audit/stock", () => {
   it("reports ok when every batch adds up", async () => {
-    expect((await t.get("/audit/stock")).json()).toEqual({ ok: true, mismatches: [], reservationProblems: [] });
+    expect((await t.get("/audit/stock")).json()).toEqual({ ok: true, mismatches: [], problems: [] });
   });
 
   it("catches a unit that went missing without a record", async () => {
@@ -187,7 +187,7 @@ describe("GET /audit/stock", () => {
       await db.query("BEGIN");
       // Simulate a bug: stock changed directly, with no movement written. Rolled back afterwards.
       await db.query("UPDATE stock SET quantity = 9 WHERE batch_id = $1", [batch.batchId]);
-      expect(await findMismatches(db)).toEqual([{ batchId: batch.batchId, received: 10, onHand: 9, inMovements: 10 }]);
+      expect(await findMismatches(db)).toEqual([{ batchId: batch.batchId, received: 10, onHand: 9, inTransit: 0, lost: 0 }]);
       await db.query("ROLLBACK");
     } finally {
       db.release();
