@@ -1,0 +1,194 @@
+# stock-distribution
+
+A backend API that moves stock from a central warehouse to stores, the way a cosmetics or
+auto-parts distributor does. Written in Node.js + TypeScript (Fastify) on PostgreSQL with plain
+SQL, and tested against a real PostgreSQL.
+
+What it handles:
+
+- **Expiry first (FEFO).** Stock is kept per batch, and the batch that expires soonest ships first.
+  A batch with under 90 days of shelf life left is never sent to a store.
+- **Fair split when stock is short.** If stores ask for more than the warehouse has, each store
+  gets a share in proportion to what it asked for, in whole units, without losing or inventing one.
+- **Shipments.** Picked, in transit, received. The store counts what arrived, and anything short is
+  recorded as lost.
+- **Every unit accounted for.** For each batch: received from the supplier = on shelves + on the
+  road + lost. An audit endpoint checks this, and every test that writes data checks it too.
+- **Many users at once.** Row locks so two people can't hand out or ship the same units, a fixed
+  locking order so they can't deadlock, and idempotency keys so a phone that retries doesn't
+  create a duplicate.
+
+## Endpoints
+
+| Method and path | What it does |
+|---|---|
+| `POST /locations` | Add the warehouse or a store |
+| `POST /products` | Add a product (SKU and name) |
+| `POST /receipts` | A supplier delivery arrives at the warehouse as a batch (code, expiry date, quantity) |
+| `GET /products/:id/stock` | Where every unit is: per location and batch, plus reserved, in transit and lost |
+| `POST /requests` | A store asks for stock (optional `Idempotency-Key` header) |
+| `GET /requests/:id` | The request, with what was allocated and which batches are reserved for it |
+| `POST /allocations` | Share one product's free stock between every waiting request |
+| `POST /shipments` | Pick everything reserved for one store into a shipment |
+| `POST /shipments/:id/dispatch` | The shipment leaves the warehouse |
+| `POST /shipments/:id/receive` | The store reports how many of each batch arrived |
+| `POST /shipments/:id/cancel` | Cancel a picked shipment and release its stock |
+| `GET /shipments/:id` | A shipment and its lines |
+| `GET /audit/stock` | Does every unit still add up? |
+
+Errors use one JSON shape (`{"status", "title", "detail"}`, `application/problem+json`):
+
+| Status | When |
+|---|---|
+| 400 | Bad input: wrong types (`"50"` is not 50), unknown fields, dates that don't exist, a store count that misses or repeats a batch |
+| 404 | Unknown id, or a URL that doesn't exist |
+| 409 | Already exists (same batch code twice), or a step out of order (dispatching twice, receiving before dispatch) |
+| 422 | Not allowed: an expired batch, a delivery to a store, counting more than was sent, short-dated stock at dispatch, an idempotency key reused for a different request |
+| 503 | A row stayed locked for over 5 seconds. Nothing was saved, `"retryable": true` |
+
+## Example
+
+Real responses from the API. The warehouse has two batches of a lipstick, L2406 (40 units,
+expires 30 June 2027) and L2412 (60 units, 31 December 2027). Three stores ask for 60, 50 and 40,
+so 150 for 100 units.
+
+`POST /allocations` with `{"warehouseId": 1, "productId": 1}`:
+
+```json
+{
+  "warehouseId": 1,
+  "productId": 1,
+  "available": 100,
+  "requested": 150,
+  "lines": [
+    { "requestId": 1, "lineId": 1, "storeCode": "PIK", "requested": 60, "allocated": 40 },
+    { "requestId": 2, "lineId": 2, "storeCode": "BSD", "requested": 50, "allocated": 33 },
+    { "requestId": 3, "lineId": 3, "storeCode": "KG", "requested": 40, "allocated": 27 }
+  ]
+}
+```
+
+The exact shares are 40, 33.33 and 26.67. Everyone gets the rounded-down share (99 units), and the
+one unit left goes to the store that lost the most to rounding (KG). PIK asked first, so it gets
+the batch that expires first: all 40 of L2406.
+
+PIK's shipment is dispatched, and the store counts 38 of the 40 on arrival.
+`POST /shipments/1/receive` with `{"lines": [{"batchId": 1, "received": 38}]}`:
+
+```json
+{
+  "id": 1,
+  "status": "RECEIVED",
+  "from": { "locationId": 1, "code": "DC-CIKARANG" },
+  "to": { "locationId": 2, "code": "PIK" },
+  "lines": [
+    { "batchId": 1, "sku": "LIP-MATTE-01", "batchCode": "L2406", "expiresOn": "2027-06-30",
+      "quantity": 40, "received": 38, "missing": 2 }
+  ]
+}
+```
+
+`GET /products/1/stock` afterwards (timestamps left out above):
+
+```json
+{
+  "sku": "LIP-MATTE-01",
+  "total": 98,
+  "reserved": 60,
+  "inTransit": 0,
+  "lost": 2,
+  "locations": [
+    { "code": "DC-CIKARANG", "kind": "WAREHOUSE", "quantity": 60, "reserved": 60,
+      "batches": [{ "batchCode": "L2412", "expiresOn": "2027-12-31", "quantity": 60, "reserved": 60 }] },
+    { "code": "PIK", "kind": "STORE", "quantity": 38, "reserved": 0,
+      "batches": [{ "batchCode": "L2406", "expiresOn": "2027-06-30", "quantity": 38, "reserved": 0 }] }
+  ]
+}
+```
+
+100 received = 60 in the warehouse + 38 at PIK + 2 lost, and `GET /audit/stock` answers
+`{"ok": true, "mismatches": [], "problems": []}`.
+
+## Decisions worth explaining
+
+**Stock is stored per batch, not as one number per product.** Shipping by expiry date needs to
+know which box is which. Every change is also written to a `movements` table that is never edited,
+and the audit rebuilds each shelf from it.
+
+**Reserve, then move.** Allocation only reserves units (`stock.reserved`). They stay on the warehouse
+shelf until the shipment is dispatched. The database itself refuses `reserved > quantity` or
+negative stock, as a second guard behind the code.
+
+**Plain SQL instead of an ORM**, so the locking is visible: `SELECT ... FOR UPDATE` on the waiting
+request lines, then on the shelves.
+
+**Locks in a fixed order.** Allocation reserves shelves in expiry order and dispatch takes them in
+batch id order. Two transactions taking the same two rows in opposite orders can each wait for the
+other forever (a deadlock). Allocation now locks its shelves in batch id order first. A test builds
+exactly that collision, and without the fixed order PostgreSQL cancels one side.
+
+**My concurrency tests were passing with the locks deleted.** Sending 8 requests "at the same
+moment" did not make them overlap: the first one could finish (in about 8 ms) before the others reached the
+shared rows. The tests now hold a row lock, start the requests, wait until PostgreSQL shows them
+all waiting, then let go. With that, removing any one lock makes a test fail.
+
+**Idempotency keys per store.** A store app that loses its connection sends the request again with
+the same `Idempotency-Key`. The second copy gets the first request back (200, header
+`idempotent-replayed: true`). A unique index on (store, key) settles two copies sent at the same
+moment; 8 copies at once create exactly one request.
+
+**Shelf life is checked twice.** At allocation, and again at dispatch, because stock can fall under
+the 90-day minimum while a picked shipment waits. Dispatch then answers 422 and the shipment can be
+cancelled, which returns the units to free stock.
+
+**Dates stay as `"2027-06-30"` text.** The `pg` driver turns a DATE into a JavaScript Date at local
+midnight, which in UTC+7 prints as the day before. A test checks 1 January.
+
+**Strict input.** Fastify by default turns `"50"` into 50 and drops unknown fields; both are off here.
+
+### Bugs found by checking, and fixed
+
+| What happened | Fix |
+|---|---|
+| Stock that became too short-dated while waiting was still dispatched | Dispatch re-checks shelf life; `POST /shipments/:id/cancel` releases the stock |
+| An id above PostgreSQL's integer limit (e.g. `99999999999`) gave a 500 | Every id in a body has a maximum (400), and in a URL it is a 404 |
+| A dropped idle database connection would have stopped the whole server | The pool's `error` event is logged instead |
+| A retried request with the same key carried on after replying and tried to insert again (the client got the right answer, the log got an error) | A Fastify reply is "thenable", so `await`ing a function that returns it gives `undefined`. The replay now returns data and the handler sends it. Found by running the real server, not by the tests |
+| Unknown URLs answered in a different error format | One `problem+json` 404 |
+| Names made only of spaces were accepted | Must contain a non-space character |
+
+Each fix has a test, and each was checked by removing the fix and watching its test fail.
+
+## Run it
+
+Needs Node.js 24. Nothing else: the tests and `npm run db` start their own PostgreSQL 18 from the
+`embedded-postgres` package.
+
+```bash
+npm install
+npm test            # 93 tests on a real PostgreSQL
+npm run typecheck
+
+npm run db          # a local PostgreSQL on port 5433 (data kept in .pg-local)
+DATABASE_URL=postgres://postgres:postgres@localhost:5433/stock npm start   # API on port 3000
+```
+
+Settings (environment variables): `DATABASE_URL`, `PORT` (3000), `MIN_SHELF_LIFE_DAYS` (90).
+Migrations in `migrations/` run on startup, each once, in order (001 to 005).
+
+## Layout
+
+```
+src/picking/fefo.ts            expiry-first picking (no database)
+src/allocation/fairShares.ts   the proportional split (no database)
+src/allocation/allocate.ts     allocation run: locks, reservations
+src/shipments/shipments.ts     create, dispatch, receive, cancel
+src/audit/reconcile.ts         the "every unit adds up" checks
+src/routes/                    HTTP endpoints and their input rules
+migrations/                    SQL schema, with CHECK constraints
+test/                          93 tests, including parallel ones
+```
+
+## License
+
+MIT
