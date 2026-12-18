@@ -43,6 +43,13 @@ export async function allocateProduct(db: PoolClient, input: AllocationInput): P
   const product = await db.query("SELECT 1 FROM products WHERE id = $1", [productId]);
   if (product.rows.length === 0) throw notFound(`product ${productId} does not exist`);
 
+  // Two allocation runs for the same product at the same moment would both see the same free
+  // units and promise them twice. So this run locks what it is about to change, in a fixed order
+  // (lines by id, then stock rows by batch id) so two runs can never wait on each other in a circle:
+  //   1. the waiting lines: a second run waits here; when it gets through, Postgres re-checks
+  //      "allocated IS NULL" and skips the lines this run already allocated;
+  //   2. the warehouse stock rows: read only after the lock, so "reserved" is always current.
+  //
   // Waiting lines, oldest first (the order also decides ties and who gets the soonest-expiring batch).
   const waiting = await db.query<{ line_id: number; request_id: number; store_code: string; requested: number }>(
     `SELECT rl.id AS line_id, rl.request_id, l.code AS store_code, rl.requested
@@ -50,7 +57,8 @@ export async function allocateProduct(db: PoolClient, input: AllocationInput): P
      JOIN store_requests sr ON sr.id = rl.request_id
      JOIN locations l ON l.id = sr.store_id
      WHERE rl.product_id = $1 AND rl.allocated IS NULL
-     ORDER BY rl.id`,
+     ORDER BY rl.id
+     FOR UPDATE OF rl`,
     [productId],
   );
 
@@ -58,7 +66,9 @@ export async function allocateProduct(db: PoolClient, input: AllocationInput): P
     `SELECT s.batch_id, b.expires_on, s.quantity - s.reserved AS available
      FROM stock s
      JOIN batches b ON b.id = s.batch_id
-     WHERE s.location_id = $1 AND b.product_id = $2`,
+     WHERE s.location_id = $1 AND b.product_id = $2
+     ORDER BY s.batch_id
+     FOR UPDATE OF s`,
     [warehouseId, productId],
   );
   const batches: Batch[] = stock.rows.map((r) => ({ batchId: r.batch_id, expiresOn: r.expires_on, available: r.available }));

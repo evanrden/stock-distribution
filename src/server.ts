@@ -10,7 +10,7 @@ if (!Number.isInteger(minShelfLifeDays) || minShelfLifeDays < 0) {
   throw new Error(`MIN_SHELF_LIFE_DAYS must be a whole number, 0 or more, got "${process.env.MIN_SHELF_LIFE_DAYS}"`);
 }
 
-const pool = createPool(process.env.DATABASE_URL ?? "postgres://postgres@localhost:5432/stock");
+const pool = createPool(process.env.DATABASE_URL ?? "postgres://postgres@localhost:5432/stock", { lockTimeoutMs: 5000 });
 const applied = await migrate(pool);
 const app = buildApp({ pool, today: () => todayInJakarta(), minShelfLifeDays }, { logger: true });
 if (applied.length > 0) app.log.info({ applied }, "migrations applied");

@@ -14,13 +14,14 @@ export function unique(prefix: string): string {
  * Builds the app against the test database with a fixed "today" the test can move.
  * `app.inject()` sends fake HTTP requests without opening a port (like Laravel's $this->postJson).
  */
-export async function testApp(startDay: IsoDate = "2027-01-15") {
-  const pool = createPool(inject("databaseUrl"));
+export async function testApp(startDay: IsoDate = "2027-01-15", options: { lockTimeoutMs?: number } = {}) {
+  const pool = createPool(inject("databaseUrl"), options);
   let today = startDay;
   const app = buildApp({ pool, today: () => today, minShelfLifeDays: 90 });
   await app.ready();
 
-  const post = (url: string, body: unknown) => app.inject({ method: "POST", url, payload: body as object });
+  const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
+    app.inject({ method: "POST", url, payload: body as object, headers });
   const get = (url: string) => app.inject({ method: "GET", url });
 
   return {

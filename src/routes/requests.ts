@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.js";
 import { allocateProduct } from "../allocation/allocate.js";
 import type { Pool, PoolClient } from "../db/pool.js";
 import { inTransaction } from "../db/transaction.js";
-import { HttpError, notAllowed, notFound } from "../errors.js";
+import { HttpError, notAllowed, notFound, pgConstraint, pgErrorCode } from "../errors.js";
 import { parseId } from "../ids.js";
 
 const newRequest = {
@@ -52,8 +53,48 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
     if (new Set(productIds).size !== productIds.length) {
       throw new HttpError(400, "each product may appear only once in a request");
     }
+    const key = idempotencyKey(request.headers["idempotency-key"]);
+    const hash = key === undefined ? undefined : createHash("sha256").update(JSON.stringify({ storeId, lines })).digest("hex");
 
-    const view = await inTransaction(pool, async (db) => {
+    /** Same key again: hand back the first request (200), or refuse if the body is different. */
+    const replay = async () => {
+      if (key === undefined) return undefined;
+      const earlier = await pool.query<{ id: number; request_hash: string }>(
+        "SELECT id, request_hash FROM store_requests WHERE store_id = $1 AND idempotency_key = $2",
+        [storeId, key],
+      );
+      const first = earlier.rows[0];
+      if (!first) return undefined;
+      if (first.request_hash !== hash) {
+        throw notAllowed("this Idempotency-Key was already used for a different request; use a new key for a new request");
+      }
+      return reply.status(200).header("idempotent-replayed", "true").send(await loadRequest(pool, first.id));
+    };
+
+    const replayed = await replay();
+    if (replayed) return replayed;
+
+    try {
+      return reply.status(201).send(await createRequest(storeId, lines, productIds, key, hash));
+    } catch (error) {
+      // Two copies at the same moment: both passed the check above, the unique index let only one
+      // in. This copy waited for the first to commit, so the first is there to hand back now.
+      if (pgErrorCode(error) === "23505" && pgConstraint(error) === "store_requests_idempotency") {
+        const late = await replay();
+        if (late) return late;
+      }
+      throw error;
+    }
+  });
+
+  const createRequest = (
+    storeId: number,
+    lines: NewRequest["lines"],
+    productIds: number[],
+    key: string | undefined,
+    hash: string | undefined,
+  ) =>
+    inTransaction(pool, async (db) => {
       const store = await db.query<{ kind: string }>("SELECT kind FROM locations WHERE id = $1", [storeId]);
       if (store.rows.length === 0) throw notFound(`location ${storeId} does not exist`);
       if (store.rows[0]?.kind !== "STORE") throw notAllowed("only a store can ask for stock");
@@ -62,7 +103,10 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
       const missing = productIds.filter((id) => !found.rows.some((r) => r.id === id));
       if (missing.length > 0) throw notFound(`product ${missing.join(", ")} does not exist`);
 
-      const created = await db.query<{ id: number }>("INSERT INTO store_requests (store_id) VALUES ($1) RETURNING id", [storeId]);
+      const created = await db.query<{ id: number }>(
+        "INSERT INTO store_requests (store_id, idempotency_key, request_hash) VALUES ($1, $2, $3) RETURNING id",
+        [storeId, key ?? null, hash ?? null],
+      );
       const requestId = created.rows[0]!.id;
       // One INSERT for all lines: unnest turns the two arrays back into rows.
       await db.query(
@@ -72,8 +116,6 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
       );
       return loadRequest(db, requestId);
     });
-    return reply.status(201).send(view);
-  });
 
   app.get<{ Params: { id: string } }>("/requests/:id", async (request) => {
     const view = await loadRequest(pool, parseId(request.params.id, "request"));
@@ -90,6 +132,15 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
       return inTransaction(pool, (db) => allocateProduct(db, { warehouseId, productId, today: today(), minShelfLifeDays }));
     },
   );
+}
+
+/** The optional Idempotency-Key header: 8 to 100 letters, digits, "-" or "_" (a UUID fits). */
+function idempotencyKey(header: string | string[] | undefined): string | undefined {
+  if (header === undefined) return undefined;
+  if (typeof header !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(header)) {
+    throw new HttpError(400, "Idempotency-Key must be 8 to 100 letters, digits, '-' or '_', sent once");
+  }
+  return header;
 }
 
 type LineStatus = "WAITING" | "FULL" | "PARTIAL" | "NONE";

@@ -16,8 +16,17 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (value) => {
   return n;
 });
 
-export function createPool(connectionString: string): pg.Pool {
-  return new pg.Pool({ connectionString, max: 10 });
+export interface PoolOptions {
+  /**
+   * How long a statement may wait for a row another transaction has locked before giving up
+   * (the API then answers 503, "try again"). Without a limit, one stuck transaction makes every
+   * request for the same rows hang.
+   */
+  lockTimeoutMs?: number;
+}
+
+export function createPool(connectionString: string, options: PoolOptions = {}): pg.Pool {
+  return new pg.Pool({ connectionString, max: 10, lock_timeout: options.lockTimeoutMs ?? 5000 });
 }
 
 export type { Pool, PoolClient } from "pg";

@@ -48,6 +48,15 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
     if (error instanceof Error && "validation" in error && error.validation) {
       return send(400, "Bad Request", error.message);
     }
+    // 55P03: waited longer than lock_timeout for a locked row. 40P01: Postgres broke a deadlock by
+    // cancelling this transaction. Either way nothing was saved, so trying again is safe.
+    if (pgErrorCode(error) === "55P03" || pgErrorCode(error) === "40P01") {
+      return reply
+        .status(503)
+        .header("retry-after", "1")
+        .type("application/problem+json")
+        .send(problem(503, "Service Unavailable", "the stock is busy with another operation; nothing was saved, please try again", { retryable: true }));
+    }
     if (pgErrorCode(error) === "23505") {
       return send(409, "Conflict", "That already exists");
     }
