@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inject } from "vitest";
+import { buildApp } from "../src/app.js";
 import { createPool } from "../src/db/pool.js";
-import { testApp } from "./helpers.js";
+import { testApp, unique } from "./helpers.js";
 
 // Problems found in the bug-check round. Each test failed before its fix.
 
@@ -89,6 +90,32 @@ describe("a database connection that drops while idle", () => {
       expect(() => pool.emit("error", new Error("connection dropped"), undefined)).not.toThrow();
       expect((await pool.query<{ ok: number }>("SELECT 1 AS ok")).rows[0]?.ok).toBe(1); // still usable
     } finally {
+      await pool.end();
+    }
+  });
+});
+
+describe("a retried store request (same Idempotency-Key)", () => {
+  it("gets the first request back and the server does no further work: nothing is logged", async () => {
+    const logged: string[] = [];
+    const pool = createPool(inject("databaseUrl"));
+    const app = buildApp({ pool, today: () => "2027-01-15", minShelfLifeDays: 90 }, { logStream: { write: (line) => logged.push(line) } });
+    try {
+      const post = (url: string, payload: object, headers: Record<string, string> = {}) => app.inject({ method: "POST", url, payload, headers });
+      const store = (await post("/locations", { code: unique("ST"), name: "Store", kind: "STORE" })).json();
+      const product = (await post("/products", { sku: unique("SKU"), name: "Serum" })).json();
+      const body = { storeId: store.id, lines: [{ productId: product.id, quantity: 2 }] };
+      const key = { "idempotency-key": unique("retry-key") };
+
+      const first = await post("/requests", body, key);
+      const again = await post("/requests", body, key);
+      expect([first.statusCode, again.statusCode]).toEqual([201, 200]);
+      expect(again.json().id).toBe(first.json().id);
+
+      await new Promise((resolve) => setTimeout(resolve, 200)); // let anything still running after the reply finish
+      expect(logged).toEqual([]);
+    } finally {
+      await app.close();
       await pool.end();
     }
   });

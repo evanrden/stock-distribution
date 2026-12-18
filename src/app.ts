@@ -24,9 +24,15 @@ export interface Deps {
   minShelfLifeDays: number;
 }
 
-export function buildApp(deps: Deps, options: { logger?: boolean } = {}): FastifyInstance {
+export interface AppOptions {
+  logger?: boolean;
+  /** Tests can collect warnings and errors here (one JSON line each). */
+  logStream?: { write(line: string): void };
+}
+
+export function buildApp(deps: Deps, options: AppOptions = {}): FastifyInstance {
   const app = Fastify({
-    logger: options.logger ?? false,
+    logger: options.logStream ? { level: "warn", stream: options.logStream } : (options.logger ?? false),
     ajv: {
       customOptions: {
         // Fastify's default is to "coerce": {"quantity": "50"} becomes 50 and 2.5 can slip into an

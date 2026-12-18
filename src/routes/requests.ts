@@ -56,7 +56,12 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
     const key = idempotencyKey(request.headers["idempotency-key"]);
     const hash = key === undefined ? undefined : createHash("sha256").update(JSON.stringify({ storeId, lines })).digest("hex");
 
-    /** Same key again: hand back the first request (200), or refuse if the body is different. */
+    /**
+     * Same key again: returns the first request (or refuses if the body is different).
+     * It returns the data, not `reply.send(...)`: a Fastify reply is "thenable", so awaiting an
+     * async function that returns it gives `undefined`, and the caller would carry on and try to
+     * create the request a second time (this happened; caught by running the real server).
+     */
     const replay = async () => {
       if (key === undefined) return undefined;
       const earlier = await pool.query<{ id: number; request_hash: string }>(
@@ -68,11 +73,12 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
       if (first.request_hash !== hash) {
         throw notAllowed("this Idempotency-Key was already used for a different request; use a new key for a new request");
       }
-      return reply.status(200).header("idempotent-replayed", "true").send(await loadRequest(pool, first.id));
+      return loadRequest(pool, first.id);
     };
+    const sendReplay = (view: unknown) => reply.status(200).header("idempotent-replayed", "true").send(view);
 
-    const replayed = await replay();
-    if (replayed) return replayed;
+    const earlier = await replay();
+    if (earlier) return sendReplay(earlier);
 
     try {
       return reply.status(201).send(await createRequest(storeId, lines, productIds, key, hash));
@@ -81,7 +87,7 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
       // in. This copy waited for the first to commit, so the first is there to hand back now.
       if (pgErrorCode(error) === "23505" && pgConstraint(error) === "store_requests_idempotency") {
         const late = await replay();
-        if (late) return late;
+        if (late) return sendReplay(late);
       }
       throw error;
     }
