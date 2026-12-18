@@ -35,6 +35,7 @@ What it handles:
 | `POST /shipments/:id/cancel` | Cancel a picked shipment and release its stock |
 | `GET /shipments/:id` | A shipment and its lines |
 | `GET /audit/stock` | Does every unit still add up? |
+| `GET /health` | 200 when the database answers, 503 when it doesn't (used by Docker's health check) |
 
 Errors use one JSON shape (`{"status", "title", "detail"}`, `application/problem+json`):
 
@@ -161,16 +162,39 @@ Each fix has a test, and each was checked by removing the fix and watching its t
 
 ## Run it
 
+### With Docker
+
+```bash
+docker compose up --build      # API on http://localhost:3000, with its own PostgreSQL 18
+node scripts/smoke.ts          # walks one warehouse-to-store journey against it
+```
+
+- The image is built in two stages: TypeScript is compiled in the first, and the second holds only
+  the compiled JavaScript, production packages and the migrations (353 MB on `node:24-slim`).
+- The app runs as the unprivileged `node` user, not root.
+- `HEALTHCHECK` calls `/health`, and compose starts the API only once PostgreSQL reports healthy.
+- `docker stop` sends SIGTERM: the server finishes the requests in flight, closes the database
+  pool and exits with code 0.
+- Data lives in the `pgdata` volume, so it survives `docker compose down` (but not `down -v`).
+
+GitHub Actions checks all of this on every push: it builds the image, starts both containers, runs
+the smoke test, checks the user id isn't 0, stops the API and checks the exit code, then removes
+and recreates both containers and checks the data is still there.
+
+### Without Docker
+
 Needs Node.js 24. Nothing else: the tests and `npm run db` start their own PostgreSQL 18 from the
 `embedded-postgres` package.
 
 ```bash
 npm install
-npm test            # 93 tests on a real PostgreSQL
+npm test            # 95 tests on a real PostgreSQL
 npm run typecheck
 
 npm run db          # a local PostgreSQL on port 5433 (data kept in .pg-local)
 DATABASE_URL=postgres://postgres:postgres@localhost:5433/stock npm start   # API on port 3000
+
+npm run build && npm run start:dist   # the compiled version, as in the container
 ```
 
 Settings (environment variables): `DATABASE_URL`, `PORT` (3000), `MIN_SHELF_LIFE_DAYS` (90).
@@ -186,7 +210,9 @@ src/shipments/shipments.ts     create, dispatch, receive, cancel
 src/audit/reconcile.ts         the "every unit adds up" checks
 src/routes/                    HTTP endpoints and their input rules
 migrations/                    SQL schema, with CHECK constraints
-test/                          93 tests, including parallel ones
+test/                          95 tests, including parallel ones
+scripts/smoke.ts               end-to-end check over real HTTP
+Dockerfile, docker-compose.yml the container setup
 ```
 
 ## License
