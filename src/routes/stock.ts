@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.js";
 import { notFound } from "../errors.js";
 import { parseId } from "../ids.js";
+import { inSnapshot } from "../db/transaction.js";
 
 interface Row {
   location_id: number;
@@ -18,13 +19,16 @@ interface Row {
 export function stockRoutes(app: FastifyInstance, { pool }: Deps): void {
   app.get<{ Params: { id: string } }>("/products/:id/stock", async (request) => {
     const productId = parseId(request.params.id, "product");
-    const product = await pool.query<{ id: number; sku: string; name: string }>(
+    // All three reads see one snapshot: a dispatch committed in between can't make a unit show up
+    // both on a shelf and on the road.
+    return inSnapshot(pool, async (db) => {
+    const product = await db.query<{ id: number; sku: string; name: string }>(
       "SELECT id, sku, name FROM products WHERE id = $1",
       [productId],
     );
     if (product.rows.length === 0) throw notFound(`product ${productId} does not exist`);
 
-    const { rows } = await pool.query<Row>(
+    const { rows } = await db.query<Row>(
       `SELECT l.id AS location_id, l.code AS location_code, l.kind,
               b.id AS batch_id, b.batch_code, b.expires_on, s.quantity, s.reserved
        FROM stock s
@@ -50,7 +54,7 @@ export function stockRoutes(app: FastifyInstance, { pool }: Deps): void {
       place.batches.push({ batchId: r.batch_id, batchCode: r.batch_code, expiresOn: r.expires_on, quantity: r.quantity, reserved: r.reserved });
     }
     // Units that have left the warehouse but not reached a store, and units counted short on arrival.
-    const road = await pool.query<{ in_transit: number; lost: number }>(
+    const road = await db.query<{ in_transit: number; lost: number }>(
       `SELECT coalesce(sum(sl.quantity) FILTER (WHERE s.status = 'IN_TRANSIT'), 0) AS in_transit,
               coalesce(sum(sl.quantity - sl.received) FILTER (WHERE s.status = 'RECEIVED'), 0) AS lost
        FROM shipment_lines sl
@@ -70,5 +74,6 @@ export function stockRoutes(app: FastifyInstance, { pool }: Deps): void {
       lost: road.rows[0]?.lost ?? 0,
       locations: [...locations.values()],
     };
+    });
   });
 }

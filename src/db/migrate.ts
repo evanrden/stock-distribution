@@ -15,7 +15,13 @@ export async function migrate(pool: Pool, dir: string = MIGRATIONS): Promise<str
   const db = await pool.connect();
   const applied: string[] = [];
   try {
+    // Another server may be migrating right now (two containers starting together). Waiting for it
+    // can take longer than the usual lock limit, so lift the limit for this one wait only. The
+    // migrations themselves run with the normal limit again: an ALTER TABLE stuck behind live
+    // traffic would otherwise queue every request behind it.
+    await db.query("SET lock_timeout = 0");
     await db.query("SELECT pg_advisory_lock($1)", [LOCK_ID]);
+    await db.query("RESET lock_timeout");
     await db.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
                       name text PRIMARY KEY,
                       applied_at timestamptz NOT NULL DEFAULT now())`);

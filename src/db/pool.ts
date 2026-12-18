@@ -23,10 +23,23 @@ export interface PoolOptions {
    * request for the same rows hang.
    */
   lockTimeoutMs?: number;
+  /**
+   * How long a request may wait for a free connection when all of them are busy. Without a limit
+   * it waits forever, and so does the caller (even /health).
+   */
+  connectTimeoutMs?: number;
 }
 
+/** The message pg-pool uses when `connectTimeoutMs` runs out. */
+export const POOL_TIMEOUT_MESSAGE = "timeout exceeded when trying to connect";
+
 export function createPool(connectionString: string, options: PoolOptions = {}): pg.Pool {
-  const pool = new pg.Pool({ connectionString, max: 10, lock_timeout: options.lockTimeoutMs ?? 5000 });
+  const pool = new pg.Pool({
+    connectionString,
+    max: 10,
+    lock_timeout: options.lockTimeoutMs ?? 5000,
+    connectionTimeoutMillis: options.connectTimeoutMs ?? 5000,
+  });
   // When an idle connection drops (database restart, network blip), pg emits "error" on the pool.
   // An "error" event nobody listens to makes Node stop the whole process. The pool has already
   // thrown the broken connection away and opens a new one when needed, so logging is enough.

@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.js";
 import { allocateProduct } from "../allocation/allocate.js";
 import type { Pool, PoolClient } from "../db/pool.js";
-import { inTransaction } from "../db/transaction.js";
+import { inSnapshot, inTransaction } from "../db/transaction.js";
 import { HttpError, notAllowed, notFound, pgConstraint, pgErrorCode } from "../errors.js";
 import { idSchema, parseId } from "../ids.js";
 
@@ -73,7 +73,7 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
       if (first.request_hash !== hash) {
         throw notAllowed("this Idempotency-Key was already used for a different request; use a new key for a new request");
       }
-      return loadRequest(pool, first.id);
+      return inSnapshot(pool, (db) => loadRequest(db, first.id));
     };
     const sendReplay = (view: unknown) => reply.status(200).header("idempotent-replayed", "true").send(view);
 
@@ -124,7 +124,8 @@ export function requestRoutes(app: FastifyInstance, { pool, today, minShelfLifeD
     });
 
   app.get<{ Params: { id: string } }>("/requests/:id", async (request) => {
-    const view = await loadRequest(pool, parseId(request.params.id, "request"));
+    const id = parseId(request.params.id, "request");
+    const view = await inSnapshot(pool, (db) => loadRequest(db, id));
     if (!view) throw notFound(`request ${request.params.id} does not exist`);
     return view;
   });

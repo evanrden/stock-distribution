@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { IsoDate } from "./dates.js";
-import type { Pool } from "./db/pool.js";
+import { POOL_TIMEOUT_MESSAGE, type Pool } from "./db/pool.js";
 import { HttpError, pgErrorCode, problem } from "./errors.js";
 import { auditRoutes } from "./routes/audit.js";
 import { catalogRoutes } from "./routes/catalog.js";
@@ -14,6 +14,8 @@ const TITLES: Record<number, string> = {
   400: "Bad Request",
   404: "Not Found",
   409: "Conflict",
+  413: "Content Too Large",
+  415: "Unsupported Media Type",
   422: "Unprocessable Content",
 };
 
@@ -57,7 +59,9 @@ export function buildApp(deps: Deps, options: AppOptions = {}): FastifyInstance 
     }
     // 55P03: waited longer than lock_timeout for a locked row. 40P01: Postgres broke a deadlock by
     // cancelling this transaction. Either way nothing was saved, so trying again is safe.
-    if (pgErrorCode(error) === "55P03" || pgErrorCode(error) === "40P01") {
+    // Also: every connection was busy for longer than the connection timeout.
+    const busy = error instanceof Error && error.message === POOL_TIMEOUT_MESSAGE;
+    if (busy || pgErrorCode(error) === "55P03" || pgErrorCode(error) === "40P01") {
       return reply
         .status(503)
         .header("retry-after", "1")
@@ -70,7 +74,7 @@ export function buildApp(deps: Deps, options: AppOptions = {}): FastifyInstance 
     const status = (error as { statusCode?: number }).statusCode;
     if (status !== undefined && status >= 400 && status < 500) {
       // e.g. a body that isn't valid JSON
-      return send(status, "Bad Request", (error as Error).message);
+      return send(status, TITLES[status] ?? "Bad Request", (error as Error).message);
     }
     request.log.error(error);
     return send(500, "Internal Server Error", "Something went wrong");

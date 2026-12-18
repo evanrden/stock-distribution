@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.js";
-import { inTransaction } from "../db/transaction.js";
+import { inSnapshot, inTransaction } from "../db/transaction.js";
 import { notFound } from "../errors.js";
 import { idSchema, parseId } from "../ids.js";
 import { cancelShipment, type Count, createShipment, dispatchShipment, loadShipment, receiveShipment } from "../shipments/shipments.js";
@@ -39,7 +39,7 @@ const storeCount = {
 
 export function shipmentRoutes(app: FastifyInstance, { pool, today, minShelfLifeDays }: Deps): void {
   const view = async (id: number) => {
-    const shipment = await loadShipment(pool, id);
+    const shipment = await inSnapshot(pool, (db) => loadShipment(db, id));
     if (!shipment) throw notFound(`shipment ${id} does not exist`);
     return shipment;
   };
