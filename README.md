@@ -157,8 +157,22 @@ midnight, which in UTC+7 prints as the day before. A test checks 1 January.
 | A retried request with the same key carried on after replying and tried to insert again (the client got the right answer, the log got an error) | A Fastify reply is "thenable", so `await`ing a function that returns it gives `undefined`. The replay now returns data and the handler sends it. Found by running the real server, not by the tests |
 | Unknown URLs answered in a different error format | One `problem+json` 404 |
 | Names made only of spaces were accepted | Must contain a non-space character |
+| A second server starting while the first was migrating gave up after the 5 s lock limit and crashed | The limit is lifted only while waiting for the migration lock, and comes back for the migrations themselves (an `ALTER TABLE` stuck behind live traffic would block every request) |
+| With all 10 database connections busy, a request (even `/health`) waited forever | Wait at most 5 s for a connection, then 503 "retry" |
+| The stock view read shelves, then shipments: a dispatch in between showed 10 units as 20 (10 on shelves + 10 on the road) | Views that read several tables run in one read-only `REPEATABLE READ` snapshot (stock, request, shipment, audit) |
+| A body over 1 MB was a 413 titled "Bad Request" | Correct titles for 413 and 415 |
 
-Each fix has a test, and each was checked by removing the fix and watching its test fail.
+Each fix has a test, and each was checked by removing the fix and watching its test fail. The
+snapshot test makes the problem happen on purpose: it pauses the view between two queries and
+commits a dispatch in the gap.
+
+Checked and left as they are:
+
+- A delivery that is already too short-dated to ship is still recorded. The boxes are physically
+  in the warehouse, so the books must show them; the shelf-life rule keeps them from being sent.
+- Allocating to 300 waiting stores at once takes about 0.3 s.
+- There is no login or permissions: any caller can do anything. A real deployment needs
+  authentication (e.g. stores only see and change their own requests) in front of this API.
 
 ## Run it
 
@@ -188,7 +202,7 @@ Needs Node.js 24. Nothing else: the tests and `npm run db` start their own Postg
 
 ```bash
 npm install
-npm test            # 95 tests on a real PostgreSQL
+npm test            # 101 tests on a real PostgreSQL
 npm run typecheck
 
 npm run db          # a local PostgreSQL on port 5433 (data kept in .pg-local)
@@ -210,7 +224,7 @@ src/shipments/shipments.ts     create, dispatch, receive, cancel
 src/audit/reconcile.ts         the "every unit adds up" checks
 src/routes/                    HTTP endpoints and their input rules
 migrations/                    SQL schema, with CHECK constraints
-test/                          95 tests, including parallel ones
+test/                          101 tests, including parallel ones
 scripts/smoke.ts               end-to-end check over real HTTP
 Dockerfile, docker-compose.yml the container setup
 ```
