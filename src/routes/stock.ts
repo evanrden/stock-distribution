@@ -11,6 +11,7 @@ interface Row {
   batch_code: string;
   expires_on: string;
   quantity: number;
+  reserved: number;
 }
 
 /** GET /products/:id/stock: where every unit of one product is, per location and batch. */
@@ -25,7 +26,7 @@ export function stockRoutes(app: FastifyInstance, { pool }: Deps): void {
 
     const { rows } = await pool.query<Row>(
       `SELECT l.id AS location_id, l.code AS location_code, l.kind,
-              b.id AS batch_id, b.batch_code, b.expires_on, s.quantity
+              b.id AS batch_id, b.batch_code, b.expires_on, s.quantity, s.reserved
        FROM stock s
        JOIN batches b ON b.id = s.batch_id
        JOIN locations l ON l.id = s.location_id
@@ -34,15 +35,19 @@ export function stockRoutes(app: FastifyInstance, { pool }: Deps): void {
       [productId],
     );
 
-    const locations = new Map<number, { locationId: number; code: string; kind: string; quantity: number; batches: unknown[] }>();
+    const locations = new Map<
+      number,
+      { locationId: number; code: string; kind: string; quantity: number; reserved: number; batches: unknown[] }
+    >();
     for (const r of rows) {
       let place = locations.get(r.location_id);
       if (!place) {
-        place = { locationId: r.location_id, code: r.location_code, kind: r.kind, quantity: 0, batches: [] };
+        place = { locationId: r.location_id, code: r.location_code, kind: r.kind, quantity: 0, reserved: 0, batches: [] };
         locations.set(r.location_id, place);
       }
       place.quantity += r.quantity;
-      place.batches.push({ batchId: r.batch_id, batchCode: r.batch_code, expiresOn: r.expires_on, quantity: r.quantity });
+      place.reserved += r.reserved;
+      place.batches.push({ batchId: r.batch_id, batchCode: r.batch_code, expiresOn: r.expires_on, quantity: r.quantity, reserved: r.reserved });
     }
     const p = product.rows[0]!;
     return {
@@ -50,6 +55,7 @@ export function stockRoutes(app: FastifyInstance, { pool }: Deps): void {
       sku: p.sku,
       name: p.name,
       total: rows.reduce((sum, r) => sum + r.quantity, 0),
+      reserved: rows.reduce((sum, r) => sum + r.reserved, 0),
       locations: [...locations.values()],
     };
   });

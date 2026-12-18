@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { inject } from "vitest";
 import { buildApp } from "../src/app.js";
-import { findMismatches } from "../src/audit/reconcile.js";
+import { audit } from "../src/audit/reconcile.js";
 import type { IsoDate } from "../src/dates.js";
 import { createPool } from "../src/db/pool.js";
 
@@ -17,7 +17,7 @@ export function unique(prefix: string): string {
 export async function testApp(startDay: IsoDate = "2027-01-15") {
   const pool = createPool(inject("databaseUrl"));
   let today = startDay;
-  const app = buildApp({ pool, today: () => today });
+  const app = buildApp({ pool, today: () => today, minShelfLifeDays: 90 });
   await app.ready();
 
   const post = (url: string, body: unknown) => app.inject({ method: "POST", url, payload: body as object });
@@ -38,10 +38,27 @@ export async function testApp(startDay: IsoDate = "2027-01-15") {
       const product = (await post("/products", { sku: unique("SKU"), name: "Matte lipstick 01" })).json();
       return { warehouse, store, product };
     },
+    /** Another store, for tests that need several. */
+    async store(name = "Store") {
+      return (await post("/locations", { code: unique("ST"), name, kind: "STORE" })).json();
+    },
+    async receive(warehouseId: number, productId: number, batchCode: string, expiresOn: IsoDate, quantity: number) {
+      const res = await post("/receipts", { warehouseId, productId, batchCode, expiresOn, quantity });
+      if (res.statusCode !== 201) throw new Error(`receive failed: ${res.body}`);
+      return res.json();
+    },
+    async request(storeId: number, lines: { productId: number; quantity: number }[]) {
+      const res = await post("/requests", { storeId, lines });
+      if (res.statusCode !== 201) throw new Error(`request failed: ${res.body}`);
+      return res.json();
+    },
+    async allocate(warehouseId: number, productId: number) {
+      return post("/allocations", { warehouseId, productId });
+    },
     async expectStockToAddUp() {
-      const mismatches = await findMismatches(pool);
-      if (mismatches.length > 0) {
-        throw new Error(`stock does not add up: ${JSON.stringify(mismatches)}`);
+      const result = await audit(pool);
+      if (!result.ok) {
+        throw new Error(`stock does not add up: ${JSON.stringify(result)}`);
       }
     },
     async close() {

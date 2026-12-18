@@ -5,12 +5,15 @@ import { HttpError, pgErrorCode, problem } from "./errors.js";
 import { auditRoutes } from "./routes/audit.js";
 import { catalogRoutes } from "./routes/catalog.js";
 import { receiptRoutes } from "./routes/receipts.js";
+import { requestRoutes } from "./routes/requests.js";
 import { stockRoutes } from "./routes/stock.js";
 
 export interface Deps {
   pool: Pool;
   /** "Today" for business rules (expiry checks). Tests replace it with a fixed day. */
   today: () => IsoDate;
+  /** A batch is only shipped if it is still good this many days after it leaves. */
+  minShelfLifeDays: number;
 }
 
 export function buildApp(deps: Deps, options: { logger?: boolean } = {}): FastifyInstance {
@@ -52,6 +55,7 @@ export function buildApp(deps: Deps, options: { logger?: boolean } = {}): Fastif
   catalogRoutes(app, deps);
   receiptRoutes(app, deps);
   stockRoutes(app, deps);
+  requestRoutes(app, deps);
   auditRoutes(app, deps);
   return app;
 }

@@ -4,9 +4,15 @@ import { migrate } from "./db/migrate.js";
 import { createPool } from "./db/pool.js";
 
 // Settings come from the environment (like Laravel's .env), so no password is in the code.
+const minShelfLifeDays = Number(process.env.MIN_SHELF_LIFE_DAYS ?? 90);
+if (!Number.isInteger(minShelfLifeDays) || minShelfLifeDays < 0) {
+  // Checked at startup, so a typo in the setting stops the server instead of breaking picking later.
+  throw new Error(`MIN_SHELF_LIFE_DAYS must be a whole number, 0 or more, got "${process.env.MIN_SHELF_LIFE_DAYS}"`);
+}
+
 const pool = createPool(process.env.DATABASE_URL ?? "postgres://postgres@localhost:5432/stock");
 const applied = await migrate(pool);
-const app = buildApp({ pool, today: () => todayInJakarta() }, { logger: true });
+const app = buildApp({ pool, today: () => todayInJakarta(), minShelfLifeDays }, { logger: true });
 if (applied.length > 0) app.log.info({ applied }, "migrations applied");
 
 await app.listen({ port: Number(process.env.PORT ?? 3000), host: "0.0.0.0" });

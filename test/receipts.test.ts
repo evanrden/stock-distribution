@@ -68,7 +68,8 @@ describe("POST /receipts", () => {
         code: warehouse.code,
         kind: "WAREHOUSE",
         quantity: 120,
-        batches: [{ batchId: res.json().batchId, batchCode: "LOT-2401", expiresOn: "2027-12-31", quantity: 120 }],
+        reserved: 0,
+        batches: [{ batchId: res.json().batchId, batchCode: "LOT-2401", expiresOn: "2027-12-31", quantity: 120, reserved: 0 }],
       },
     ]);
     await t.expectStockToAddUp();
@@ -175,7 +176,7 @@ describe("GET /products/:id/stock", () => {
 
 describe("GET /audit/stock", () => {
   it("reports ok when every batch adds up", async () => {
-    expect((await t.get("/audit/stock")).json()).toEqual({ ok: true, mismatches: [] });
+    expect((await t.get("/audit/stock")).json()).toEqual({ ok: true, mismatches: [], reservationProblems: [] });
   });
 
   it("catches a unit that went missing without a record", async () => {

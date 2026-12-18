@@ -41,23 +41,32 @@ export function pickFefo(batches: readonly Batch[], quantity: number, today: Iso
   if (!Number.isInteger(quantity) || quantity <= 0) {
     throw new RangeError(`quantity must be a whole number above 0, got ${quantity}`);
   }
-  if (!Number.isInteger(minShelfLifeDays) || minShelfLifeDays < 0) {
-    throw new RangeError(`minShelfLifeDays must be a whole number, 0 or more, got ${minShelfLifeDays}`);
-  }
-
-  const lastAcceptableExpiry = addDays(today, minShelfLifeDays);
-  const usable = batches
-    .filter((b) => b.available > 0 && b.expiresOn > lastAcceptableExpiry)
-    // Soonest expiry first; the batch id breaks ties so the result is always the same.
-    .toSorted((a, b) => (a.expiresOn === b.expiresOn ? a.batchId - b.batchId : a.expiresOn < b.expiresOn ? -1 : 1));
 
   const picks: Pick[] = [];
   let left = quantity;
-  for (const batch of usable) {
+  for (const batch of usableBatches(batches, today, minShelfLifeDays)) {
     if (left === 0) break;
     const take = Math.min(left, batch.available);
     picks.push({ batchId: batch.batchId, expiresOn: batch.expiresOn, quantity: take });
     left -= take;
   }
   return { picks, shortfall: left };
+}
+
+/** How many units could be shipped today: only batches with enough shelf life left count. */
+export function usableQuantity(batches: readonly Batch[], today: IsoDate, minShelfLifeDays: number): number {
+  return usableBatches(batches, today, minShelfLifeDays).reduce((sum, b) => sum + b.available, 0);
+}
+
+function usableBatches(batches: readonly Batch[], today: IsoDate, minShelfLifeDays: number): Batch[] {
+  if (!Number.isInteger(minShelfLifeDays) || minShelfLifeDays < 0) {
+    throw new RangeError(`minShelfLifeDays must be a whole number, 0 or more, got ${minShelfLifeDays}`);
+  }
+  const lastAcceptableExpiry = addDays(today, minShelfLifeDays);
+  return (
+    batches
+      .filter((b) => b.available > 0 && b.expiresOn > lastAcceptableExpiry)
+      // Soonest expiry first; the batch id breaks ties so the result is always the same.
+      .toSorted((a, b) => (a.expiresOn === b.expiresOn ? a.batchId - b.batchId : a.expiresOn < b.expiresOn ? -1 : 1))
+  );
 }
