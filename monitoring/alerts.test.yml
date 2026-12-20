@@ -1,0 +1,75 @@
+# Unit tests for the alert rules, run with: promtool test rules monitoring/alerts.test.yml
+# Each test feeds made-up metric values over time and says which alerts must (or must not) fire.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: 10% of dispatched units lost for over an hour fires HighLossRate
+    interval: 1m
+    input_series:
+      - series: 'stock_units_moved_total{job="stock-distribution", instance="api:3000", movement="dispatched"}'
+        values: "0+100x120"
+      - series: 'stock_units_moved_total{job="stock-distribution", instance="api:3000", movement="lost"}'
+        values: "0+10x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: HighLossRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Over 5% of units dispatched in the last hour were recorded as lost"
+
+  - name: 2% lost does not fire HighLossRate
+    interval: 1m
+    input_series:
+      - series: 'stock_units_moved_total{job="stock-distribution", instance="api:3000", movement="dispatched"}'
+        values: "0+100x120"
+      - series: 'stock_units_moved_total{job="stock-distribution", instance="api:3000", movement="lost"}'
+        values: "0+2x120"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: HighLossRate
+        exp_alerts: []
+
+  - name: units that don't add up for over a minute fire StockDoesNotAddUp
+    interval: 1m
+    input_series:
+      - series: 'stock_audit_ok{job="stock-distribution", instance="api:3000"}'
+        values: "1 1 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StockDoesNotAddUp
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StockDoesNotAddUp
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: stock-distribution
+              instance: api:3000
+            exp_annotations:
+              summary: "Units are missing or counted twice: GET /audit/stock lists which batches"
+
+  - name: the database down for over a minute fires DatabaseDown, and not StockDoesNotAddUp
+    interval: 1m
+    input_series:
+      - series: 'stock_db_up{job="stock-distribution", instance="api:3000"}'
+        values: "1 1 0 0 0 0"
+      - series: 'stock_audit_ok{job="stock-distribution", instance="api:3000"}'
+        values: "1 1 NaN NaN NaN NaN"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DatabaseDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: stock-distribution
+              instance: api:3000
+            exp_annotations:
+              summary: "The API is up but can't reach its database"
+      - eval_time: 5m
+        alertname: StockDoesNotAddUp
+        exp_alerts: []

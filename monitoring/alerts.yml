@@ -11,6 +11,14 @@ groups:
         annotations:
           summary: "Units are missing or counted twice: GET /audit/stock lists which batches"
 
+      - alert: DatabaseDown
+        expr: stock_db_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The API is up but can't reach its database"
+
       - alert: ApiDown
         expr: up{job="stock-distribution"} == 0
         for: 1m
@@ -28,7 +36,9 @@ groups:
           summary: "Over 0.5 requests a second are told to retry (locks held too long or no free connections)"
 
       - alert: HighLossRate
-        expr: increase(stock_units_moved_total{movement="lost"}[1h]) > 0.05 * increase(stock_units_moved_total{movement="dispatched"}[1h])
+        # sum() on both sides: the two series differ in their movement label, and PromQL only
+        # compares series whose labels match, so without it this rule never fired (a test caught it).
+        expr: sum(increase(stock_units_moved_total{movement="lost"}[1h])) > 0.05 * sum(increase(stock_units_moved_total{movement="dispatched"}[1h]))
         for: 15m
         labels:
           severity: warning

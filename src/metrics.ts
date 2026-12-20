@@ -1,3 +1,4 @@
+import pg from "pg";
 import client from "prom-client";
 import { audit } from "./audit/reconcile.js";
 import type { Pool } from "./db/pool.js";
@@ -25,6 +26,15 @@ export interface Metrics {
   httpDuration: client.Histogram<"method" | "route">;
   retryable: client.Counter<"reason">;
   unitsMoved: client.Counter<"movement">;
+  /** Called at the start of each GET /metrics, so every scrape reads the database afresh. */
+  beginScrape(): void;
+  /** Closes the metrics' own database connection. */
+  close(): Promise<void>;
+}
+
+interface DatabaseReading {
+  units: { on_shelf: number; reserved: number; in_transit: number };
+  auditOk: boolean;
 }
 
 export function createMetrics(pool: Pool): Metrics {
@@ -72,19 +82,49 @@ export function createMetrics(pool: Pool): Metrics {
     },
   });
 
+  // The database numbers are read over a connection of their own, not the app's pool. When the
+  // app's 10 connections are all busy, that is exactly when the dashboard is needed, so the
+  // scrape must not queue behind the requests. Short timeouts keep a scrape from hanging.
+  const reader = new pg.Pool({ ...pool.options, max: 1, connectionTimeoutMillis: 2000, statement_timeout: 3000 });
+  reader.on("error", () => {}); // a dropped idle connection is replaced on the next scrape
+
+  // One reading per scrape, shared by the gauges below (they are collected at the same time).
+  // beginScrape() throws the old one away: reusing it across scrapes would show old numbers.
+  let reading: Promise<DatabaseReading | undefined> | undefined;
+  const readDatabase = () => {
+    if (!reading) {
+      reading = inSnapshot(reader, async (db) => {
+          const { rows } = await db.query<DatabaseReading["units"]>(
+            `SELECT (SELECT coalesce(sum(quantity), 0) FROM stock) AS on_shelf,
+                    (SELECT coalesce(sum(reserved), 0) FROM stock) AS reserved,
+                    (SELECT coalesce(sum(sl.quantity), 0) FROM shipment_lines sl
+                       JOIN shipments s ON s.id = sl.shipment_id WHERE s.status = 'IN_TRANSIT') AS in_transit`,
+          );
+          return { units: rows[0]!, auditOk: (await audit(db)).ok };
+      }).catch(() => undefined); // database unreachable or too slow: reported as stock_db_up 0
+    }
+    return reading;
+  };
+
+  new client.Gauge({
+    name: "stock_db_up",
+    help: "1 when the database answered this scrape, 0 when it didn't (the units and audit numbers are then left out)",
+    registers: [registry],
+    async collect() {
+      this.set((await readDatabase()) ? 1 : 0);
+    },
+  });
+
   new client.Gauge({
     name: "stock_units",
     help: "Units right now: on shelves (warehouses and stores), reserved for a store, and on the road",
     labelNames: ["state"] as const,
     registers: [registry],
     async collect() {
-      const { rows } = await pool.query<{ on_shelf: number; reserved: number; in_transit: number }>(
-        `SELECT (SELECT coalesce(sum(quantity), 0) FROM stock) AS on_shelf,
-                (SELECT coalesce(sum(reserved), 0) FROM stock) AS reserved,
-                (SELECT coalesce(sum(sl.quantity), 0) FROM shipment_lines sl
-                   JOIN shipments s ON s.id = sl.shipment_id WHERE s.status = 'IN_TRANSIT') AS in_transit`,
-      );
-      const r = rows[0]!;
+      const db = await readDatabase();
+      this.reset(); // no reading: show nothing rather than an old number that looks current
+      if (!db) return;
+      const r = db.units;
       this.set({ state: "on_shelf" }, r.on_shelf);
       this.set({ state: "reserved" }, r.reserved);
       this.set({ state: "in_transit" }, r.in_transit);
@@ -93,12 +133,25 @@ export function createMetrics(pool: Pool): Metrics {
 
   new client.Gauge({
     name: "stock_audit_ok",
-    help: "1 when every unit adds up (the same checks as GET /audit/stock), 0 when something doesn't",
+    help: "1 when every unit adds up (the same checks as GET /audit/stock), 0 when something doesn't, NaN when the database couldn't be read",
     registers: [registry],
     async collect() {
-      this.set((await inSnapshot(pool, (db) => audit(db))).ok ? 1 : 0);
+      const db = await readDatabase();
+      // Unknown is not "wrong": 0 here would fire the StockDoesNotAddUp alert whenever the
+      // database is down. NaN never equals 0, so only DatabaseDown fires.
+      this.set(db ? (db.auditOk ? 1 : 0) : Number.NaN);
     },
   });
 
-  return { registry, httpRequests, httpDuration, retryable, unitsMoved };
+  return {
+    registry,
+    httpRequests,
+    httpDuration,
+    retryable,
+    unitsMoved,
+    beginScrape: () => {
+      reading = undefined;
+    },
+    close: () => reader.end(),
+  };
 }

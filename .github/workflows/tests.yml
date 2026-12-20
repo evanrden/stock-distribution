@@ -83,6 +83,9 @@ jobs:
           docker run --rm -v "$PWD/monitoring:/m:ro" -v "$PWD/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro" \
             --entrypoint promtool prom/prometheus:v3.17.0 check config /m/prometheus.yml
 
+      - name: Alert rules fire when they should, and only then (promtool unit tests)
+        run: docker run --rm -v "$PWD/monitoring:/m:ro" --entrypoint promtool prom/prometheus:v3.17.0 test rules /m/alerts.test.yml
+
       - name: Start the app, PostgreSQL, Prometheus and Grafana
         run: |
           docker compose --profile monitoring up --detach --build --wait --wait-timeout 240
@@ -111,6 +114,20 @@ jobs:
         with:
           name: dashboard-screenshot
           path: shots/dashboard.png
+
+      - name: Prometheus and Grafana only listen on this machine
+        run: |
+          docker compose --profile monitoring port grafana 3000 | grep -x '127.0.0.1:3001'
+          docker compose --profile monitoring port prometheus 9090 | grep -x '127.0.0.1:9090'
+
+      - name: Prometheus keeps its history when its container is recreated
+        run: |
+          docker compose --profile monitoring up --detach --force-recreate --no-deps prometheus
+          for i in $(seq 1 30); do curl -sf http://localhost:9090/-/ready > /dev/null && break; sleep 2; done
+          n=$(curl -s http://localhost:9090/api/v1/query --data-urlencode 'query=count_over_time(up{job="stock-distribution"}[15m])' \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).data.result[0]?.value[1]??0))")
+          echo "samples from before the restart: $n"
+          test "$n" -gt 20
 
       - name: Logs if anything failed
         if: failure()

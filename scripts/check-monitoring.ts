@@ -54,7 +54,7 @@ ok("stock_audit_ok is 1");
 // 3. Alert rules loaded, none firing.
 const rules = await json(`${prometheus}/api/v1/rules`);
 const names = rules.data.groups.flatMap((g: { rules: { name: string }[] }) => g.rules.map((r) => r.name));
-for (const expected of ["StockDoesNotAddUp", "ApiDown", "ManyRetryAnswers", "HighLossRate"]) {
+for (const expected of ["StockDoesNotAddUp", "DatabaseDown", "ApiDown", "ManyRetryAnswers", "HighLossRate"]) {
   if (!names.includes(expected)) throw new Error(`alert rule ${expected} not loaded (have ${names.join(", ")})`);
 }
 const firing = (await json(`${prometheus}/api/v1/alerts`)).data.alerts.filter((a: { state: string }) => a.state === "firing");

@@ -57,6 +57,17 @@
                   "index": 1
                 }
               }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown: no database",
+                  "color": "orange",
+                  "index": 2
+                }
+              }
             }
           ],
           "thresholds": {
