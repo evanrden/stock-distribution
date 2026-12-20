@@ -10,3 +10,5 @@ scripts
 *.log
 .env
 README.md
+docs
+monitoring

@@ -35,6 +35,7 @@ What it handles:
 | `POST /shipments/:id/cancel` | Cancel a picked shipment and release its stock |
 | `GET /shipments/:id` | A shipment and its lines |
 | `GET /audit/stock` | Does every unit still add up? |
+| `GET /metrics` | Numbers for Prometheus (see Monitoring below) |
 | `GET /health` | 200 when the database answers, 503 when it doesn't (used by Docker's health check) |
 
 Errors use one JSON shape (`{"status", "title", "detail"}`, `application/problem+json`):
@@ -195,6 +196,44 @@ GitHub Actions checks all of this on every push: it builds the image, starts bot
 the smoke test, checks the user id isn't 0, stops the API and checks the exit code, then removes
 and recreates both containers and checks the data is still there.
 
+### Monitoring: Prometheus and Grafana
+
+```bash
+docker compose --profile monitoring up --build
+```
+
+This also starts Prometheus (http://localhost:9090) and Grafana (http://localhost:3001), which
+opens on a ready-made dashboard. The screenshot is from GitHub Actions: 40 runs of the smoke test,
+each receiving 40 units and losing 1 on the way, so 1,600 received = 1,560 on shelves + 40 lost.
+
+![Grafana dashboard](docs/dashboard.png)
+
+What `GET /metrics` reports:
+
+| Metric | What it is |
+|---|---|
+| `stock_units_moved_total{movement}` | Units received, dispatched, delivered and lost. Counted only after the database commit, so a rolled-back dispatch is never counted |
+| `stock_units{state}` | Units on shelves, reserved and on the road, read from the database at each scrape |
+| `stock_audit_ok` | 1 when every unit adds up (the same checks as `GET /audit/stock`), 0 when not |
+| `stock_http_requests_total`, `stock_http_request_duration_seconds` | Requests and response times per endpoint. Labelled by route template (`/shipments/:id/dispatch`), never the raw URL, or every id would become a new series |
+| `stock_retryable_errors_total{reason}` | 503 "retry" answers: `lock_timeout`, `deadlock` or `pool_busy` |
+| `stock_db_pool_connections{state}` | Open and idle connections, and requests waiting for one |
+
+Alert rules (`monitoring/alerts.yml`): units don't add up, the API is down, many "retry" answers,
+over 5% of dispatched units lost in an hour.
+
+Two details worth knowing:
+
+- The "lost" figure on the dashboard is the counter itself, not `increase()`. Prometheus
+  estimates `increase()` from samples, and it first showed 41.4 lost lipsticks. Rates are fine
+  as estimates; a stock count is not.
+- `/metrics` shows internal numbers. In a real deployment it belongs on an internal network,
+  not the public internet.
+
+GitHub Actions checks the setup on every push: `promtool` validates the config and alert rules,
+the stack runs with two minutes of traffic, every dashboard query must return data, the alert rules
+must be loaded with none firing, and the screenshot above is taken with Playwright.
+
 ### Without Docker
 
 Needs Node.js 24. Nothing else: the tests and `npm run db` start their own PostgreSQL 18 from the
@@ -202,7 +241,7 @@ Needs Node.js 24. Nothing else: the tests and `npm run db` start their own Postg
 
 ```bash
 npm install
-npm test            # 101 tests on a real PostgreSQL
+npm test            # 108 tests on a real PostgreSQL
 npm run typecheck
 
 npm run db          # a local PostgreSQL on port 5433 (data kept in .pg-local)
@@ -224,8 +263,10 @@ src/shipments/shipments.ts     create, dispatch, receive, cancel
 src/audit/reconcile.ts         the "every unit adds up" checks
 src/routes/                    HTTP endpoints and their input rules
 migrations/                    SQL schema, with CHECK constraints
-test/                          101 tests, including parallel ones
+test/                          108 tests, including parallel ones
 scripts/smoke.ts               end-to-end check over real HTTP
+src/metrics.ts                 Prometheus metrics
+monitoring/                    Prometheus config, alert rules, Grafana dashboard
 Dockerfile, docker-compose.yml the container setup
 ```
 
