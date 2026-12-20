@@ -83,6 +83,9 @@ jobs:
           docker run --rm -v "$PWD/monitoring:/m:ro" -v "$PWD/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro" \
             --entrypoint promtool prom/prometheus:v3.17.0 check config /m/prometheus.yml
 
+      - name: Alert rules fire when they should, and only then (promtool unit tests)
+        run: docker run --rm -v "$PWD/monitoring:/m:ro" --entrypoint promtool prom/prometheus:v3.17.0 test rules /m/alerts.test.yml
+
       - name: Start the app, PostgreSQL, Prometheus and Grafana
         run: |
           docker compose --profile monitoring up --detach --build --wait --wait-timeout 240
