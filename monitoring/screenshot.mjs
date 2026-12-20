@@ -20,7 +20,7 @@ page.on("console", (msg) => {
   if (msg.type() === "error") console.log(`browser error: ${msg.text().slice(0, 300)}`);
 });
 
-await page.goto(`${grafana}/d/stock-distribution/stock-distribution?orgId=1&from=now-10m&to=now&kiosk&theme=light`);
+await page.goto(`${grafana}/d/stock-distribution/stock-distribution?orgId=1&from=now-3m&to=now&kiosk&theme=light`);
 
 // Wait until the six time-series charts have drawn (uPlot canvases).
 const drawn = await page

@@ -140,10 +140,11 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "none",
           "color": {
             "mode": "palette-classic"
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -163,8 +164,8 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Units lost (last hour)",
-      "description": "Units counted short when stores received their shipments.",
+      "title": "Units lost (since the API started)",
+      "description": "Exact count of units counted short when stores received their shipments. Not increase(): Prometheus estimates that one, and a stock count must be exact.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -182,14 +183,14 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(stock_units_moved_total{movement=\"lost\"}[1h])",
+          "expr": "sum(stock_units_moved_total{movement=\"lost\"})",
           "legendFormat": "lost",
           "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "none",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -205,7 +206,8 @@
           },
           "color": {
             "mode": "thresholds"
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
