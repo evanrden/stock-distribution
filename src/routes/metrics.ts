@@ -20,6 +20,7 @@ export function metricsRoutes(app: FastifyInstance, metrics: Metrics): void {
   // Note for a real deployment: this shows internal numbers, so it belongs on an internal port or
   // behind the same access control as the rest of the API, not on the public internet.
   app.get("/metrics", async (_request, reply) => {
+    metrics.beginScrape();
     const body = await metrics.registry.metrics();
     return reply.type(metrics.registry.contentType).send(body);
   });

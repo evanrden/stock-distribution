@@ -52,3 +52,24 @@ tests:
               instance: api:3000
             exp_annotations:
               summary: "Units are missing or counted twice: GET /audit/stock lists which batches"
+
+  - name: the database down for over a minute fires DatabaseDown, and not StockDoesNotAddUp
+    interval: 1m
+    input_series:
+      - series: 'stock_db_up{job="stock-distribution", instance="api:3000"}'
+        values: "1 1 0 0 0 0"
+      - series: 'stock_audit_ok{job="stock-distribution", instance="api:3000"}'
+        values: "1 1 NaN NaN NaN NaN"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DatabaseDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: stock-distribution
+              instance: api:3000
+            exp_annotations:
+              summary: "The API is up but can't reach its database"
+      - eval_time: 5m
+        alertname: StockDoesNotAddUp
+        exp_alerts: []

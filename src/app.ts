@@ -53,6 +53,7 @@ export function buildApp(deps: Deps, options: AppOptions = {}): FastifyInstance 
   });
 
   const metrics = createMetrics(deps.pool);
+  app.addHook("onClose", async () => metrics.close());
   metricsRoutes(app, metrics);
 
   app.setErrorHandler((error, request, reply) => {

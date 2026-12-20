@@ -134,6 +134,46 @@ describe("GET /metrics", () => {
     }
   });
 
+  it("still answers when the database is down: process numbers kept, stock_db_up 0, no stale stock numbers", async () => {
+    const pool = createPool("postgres://postgres:postgres@127.0.0.1:1/none", { connectTimeoutMs: 1000 });
+    const app = buildApp({ pool, today: () => "2027-01-15", minShelfLifeDays: 90 }, { logStream: { write: () => {} } });
+    try {
+      const started = Date.now();
+      const res = await app.inject({ method: "GET", url: "/metrics" });
+      expect(res.statusCode).toBe(200);
+      expect(Date.now() - started).toBeLessThan(3000);
+      expect(res.body).toContain("stock_db_up 0");
+      expect(res.body).toContain("stock_process_cpu_seconds_total");
+      expect(res.body).not.toMatch(/^stock_units\{/m);
+      expect(res.body).toMatch(/^stock_audit_ok nan$/im); // unknown, not "wrong" (prom-client prints "Nan")
+    } finally {
+      await app.close();
+      await pool.end();
+    }
+  });
+
+  it("answers at once when every app connection is busy, and shows the requests waiting", async () => {
+    const pool = createPool(inject("databaseUrl"), { connectTimeoutMs: 3000 });
+    const app = buildApp({ pool, today: () => "2027-01-15", minShelfLifeDays: 90 }, { logStream: { write: () => {} } });
+    const held = await Promise.all(Array.from({ length: 10 }, () => pool.connect()));
+    try {
+      const stuck = app.inject({ method: "GET", url: "/locations" }); // waits for a connection
+      await new Promise((r) => setTimeout(r, 100));
+      const started = Date.now();
+      const res = await app.inject({ method: "GET", url: "/metrics" });
+      expect(res.statusCode).toBe(200);
+      expect(Date.now() - started).toBeLessThan(1500);
+      expect(res.body).toContain('stock_db_pool_connections{state="waiting"} 1');
+      expect(res.body).toContain("stock_db_up 1");
+      expect(res.body).toContain("stock_audit_ok 1");
+      held.forEach((c) => c.release());
+      expect((await stuck).statusCode).toBe(200);
+    } finally {
+      await app.close();
+      await pool.end();
+    }
+  });
+
   it("counts 503 'retry' answers by reason", async () => {
     const quick = await testApp("2027-01-15", { lockTimeoutMs: 200 });
     try {
