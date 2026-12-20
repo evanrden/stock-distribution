@@ -2,9 +2,11 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { IsoDate } from "./dates.js";
 import { POOL_TIMEOUT_MESSAGE, type Pool } from "./db/pool.js";
 import { HttpError, pgErrorCode, problem } from "./errors.js";
+import { createMetrics, type Metrics } from "./metrics.js";
 import { auditRoutes } from "./routes/audit.js";
 import { catalogRoutes } from "./routes/catalog.js";
 import { healthRoutes } from "./routes/health.js";
+import { metricsRoutes } from "./routes/metrics.js";
 import { receiptRoutes } from "./routes/receipts.js";
 import { requestRoutes } from "./routes/requests.js";
 import { shipmentRoutes } from "./routes/shipments.js";
@@ -27,6 +29,9 @@ export interface Deps {
   minShelfLifeDays: number;
 }
 
+/** What the routes get: the deps plus this app's metrics. */
+export type RouteDeps = Deps & { metrics: Metrics };
+
 export interface AppOptions {
   logger?: boolean;
   /** Tests can collect warnings and errors here (one JSON line each). */
@@ -47,6 +52,9 @@ export function buildApp(deps: Deps, options: AppOptions = {}): FastifyInstance 
     },
   });
 
+  const metrics = createMetrics(deps.pool);
+  metricsRoutes(app, metrics);
+
   app.setErrorHandler((error, request, reply) => {
     const send = (status: number, title: string, detail: string) =>
       reply.status(status).type("application/problem+json").send(problem(status, title, detail));
@@ -62,6 +70,7 @@ export function buildApp(deps: Deps, options: AppOptions = {}): FastifyInstance 
     // Also: every connection was busy for longer than the connection timeout.
     const busy = error instanceof Error && error.message === POOL_TIMEOUT_MESSAGE;
     if (busy || pgErrorCode(error) === "55P03" || pgErrorCode(error) === "40P01") {
+      metrics.retryable.inc({ reason: busy ? "pool_busy" : pgErrorCode(error) === "40P01" ? "deadlock" : "lock_timeout" });
       return reply
         .status(503)
         .header("retry-after", "1")
@@ -87,12 +96,13 @@ export function buildApp(deps: Deps, options: AppOptions = {}): FastifyInstance 
       .send(problem(404, "Not Found", `there is no ${request.method} ${request.url.split("?")[0]}`)),
   );
 
-  healthRoutes(app, deps);
-  catalogRoutes(app, deps);
-  receiptRoutes(app, deps);
-  stockRoutes(app, deps);
-  requestRoutes(app, deps);
-  shipmentRoutes(app, deps);
-  auditRoutes(app, deps);
+  const routeDeps: RouteDeps = { ...deps, metrics };
+  healthRoutes(app, routeDeps);
+  catalogRoutes(app, routeDeps);
+  receiptRoutes(app, routeDeps);
+  stockRoutes(app, routeDeps);
+  requestRoutes(app, routeDeps);
+  shipmentRoutes(app, routeDeps);
+  auditRoutes(app, routeDeps);
   return app;
 }

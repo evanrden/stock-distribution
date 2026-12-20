@@ -56,7 +56,8 @@ export async function createShipment(db: PoolClient, warehouseId: number, storeI
  * Shelf life is checked again here: a batch that was fine when it was allocated can fall under
  * the minimum while the shipment waits to leave, and the store couldn't sell it.
  */
-export async function dispatchShipment(db: PoolClient, shipmentId: number, today: IsoDate, minShelfLifeDays: number): Promise<void> {
+/** Returns the number of units that left the warehouse. */
+export async function dispatchShipment(db: PoolClient, shipmentId: number, today: IsoDate, minShelfLifeDays: number): Promise<number> {
   const shipment = await lockShipment(db, shipmentId);
   if (shipment.status !== "PICKED") {
     throw conflict(`shipment ${shipmentId} is ${shipment.status.toLowerCase().replace("_", " ")}, so it can't be dispatched`);
@@ -89,6 +90,7 @@ export async function dispatchShipment(db: PoolClient, shipmentId: number, today
   }
   await db.query("UPDATE reservations SET status = 'SHIPPED' WHERE shipment_id = $1", [shipmentId]);
   await db.query("UPDATE shipments SET status = 'IN_TRANSIT', dispatched_at = now() WHERE id = $1", [shipmentId]);
+  return lines.rows.reduce((sum, line) => sum + line.quantity, 0);
 }
 
 export interface Count {
@@ -100,7 +102,12 @@ export interface Count {
  * RECEIVED: the store reports how many units of each batch arrived. They go onto the store's
  * shelf; anything short is recorded as lost, so every unit is still accounted for.
  */
-export async function receiveShipment(db: PoolClient, shipmentId: number, counts: readonly Count[]): Promise<void> {
+/** Returns how many units reached the store's shelf and how many were recorded as lost. */
+export async function receiveShipment(
+  db: PoolClient,
+  shipmentId: number,
+  counts: readonly Count[],
+): Promise<{ delivered: number; lost: number }> {
   const shipment = await lockShipment(db, shipmentId);
   if (shipment.status === "PICKED") throw conflict(`shipment ${shipmentId} has not been dispatched yet`);
   if (shipment.status === "RECEIVED") throw conflict(`shipment ${shipmentId} has already been received`);
@@ -125,9 +132,12 @@ export async function receiveShipment(db: PoolClient, shipmentId: number, counts
     }
   }
 
+  const total = { delivered: 0, lost: 0 };
   for (const line of lines.rows) {
     const received = counted.get(line.batch_id)!;
     const lost = line.quantity - received;
+    total.delivered += received;
+    total.lost += lost;
     if (received > 0) {
       await db.query(
         `INSERT INTO stock (location_id, batch_id, quantity) VALUES ($1, $2, $3)
@@ -142,6 +152,7 @@ export async function receiveShipment(db: PoolClient, shipmentId: number, counts
     await db.query("UPDATE shipment_lines SET received = $3 WHERE shipment_id = $1 AND batch_id = $2", [shipmentId, line.batch_id, received]);
   }
   await db.query("UPDATE shipments SET status = 'RECEIVED', received_at = now() WHERE id = $1", [shipmentId]);
+  return total;
 }
 
 /**

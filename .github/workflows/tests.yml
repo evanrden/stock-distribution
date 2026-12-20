@@ -67,3 +67,50 @@ jobs:
       - name: Logs if anything failed
         if: failure()
         run: docker compose logs
+
+  monitoring:
+    # Starts the app with Prometheus and Grafana, sends traffic, and checks every dashboard query.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Prometheus config and alert rules are valid (promtool)
+        run: |
+          docker run --rm -v "$PWD/monitoring:/m:ro" --entrypoint promtool prom/prometheus:v3.17.0 check rules /m/alerts.yml
+          docker run --rm -v "$PWD/monitoring:/m:ro" -v "$PWD/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro" \
+            --entrypoint promtool prom/prometheus:v3.17.0 check config /m/prometheus.yml
+
+      - name: Start the app, PostgreSQL, Prometheus and Grafana
+        run: |
+          docker compose --profile monitoring up --detach --build --wait --wait-timeout 240
+          for i in $(seq 1 60); do curl -sf http://localhost:3001/api/health && break; sleep 2; done
+
+      - name: Send traffic for about two minutes
+        run: |
+          for i in $(seq 1 40); do
+            node scripts/smoke.ts http://localhost:3000 > /dev/null
+            curl -s -o /dev/null http://localhost:3000/products/999999/stock
+            sleep 2
+          done
+
+      - name: Prometheus has the data, every dashboard query works, alerts loaded
+        run: node scripts/check-monitoring.ts
+
+      - name: Screenshot of the dashboard
+        run: |
+          npm install --no-save playwright@1.66.1
+          npx playwright install --with-deps chromium
+          mkdir -p shots
+          node monitoring/screenshot.mjs shots/dashboard.png
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dashboard-screenshot
+          path: shots/dashboard.png
+
+      - name: Logs if anything failed
+        if: failure()
+        run: docker compose --profile monitoring logs

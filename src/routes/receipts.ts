@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { idSchema } from "../ids.js";
-import type { Deps } from "../app.js";
+import type { RouteDeps } from "../app.js";
 import { isIsoDate } from "../dates.js";
 import { inTransaction } from "../db/transaction.js";
 import { HttpError, notAllowed, notFound } from "../errors.js";
@@ -27,7 +27,7 @@ interface NewReceipt {
 }
 
 /** POST /receipts: a delivery from a supplier arrives at the warehouse as a new batch. */
-export function receiptRoutes(app: FastifyInstance, { pool, today }: Deps): void {
+export function receiptRoutes(app: FastifyInstance, { pool, today, metrics }: RouteDeps): void {
   app.post<{ Body: NewReceipt }>("/receipts", { schema: { body: newReceipt } }, async (request, reply) => {
     const { warehouseId, productId, batchCode, expiresOn, quantity } = request.body;
     if (!isIsoDate(expiresOn)) {
@@ -60,6 +60,7 @@ export function receiptRoutes(app: FastifyInstance, { pool, today }: Deps): void
       );
       return { batchId, warehouseId, productId, batchCode, expiresOn, quantity };
     });
+    metrics.unitsMoved.inc({ movement: "received" }, quantity);
     return reply.status(201).send(batch);
   });
 }

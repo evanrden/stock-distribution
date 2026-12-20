@@ -1,0 +1,36 @@
+# Conditions worth waking someone up for. Prometheus evaluates them; Alertmanager (not set up
+# here) would send them to chat or email.
+groups:
+  - name: stock-distribution
+    rules:
+      - alert: StockDoesNotAddUp
+        expr: stock_audit_ok == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Units are missing or counted twice: GET /audit/stock lists which batches"
+
+      - alert: ApiDown
+        expr: up{job="stock-distribution"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus can't reach the API"
+
+      - alert: ManyRetryAnswers
+        expr: sum(rate(stock_retryable_errors_total[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Over 0.5 requests a second are told to retry (locks held too long or no free connections)"
+
+      - alert: HighLossRate
+        expr: increase(stock_units_moved_total{movement="lost"}[1h]) > 0.05 * increase(stock_units_moved_total{movement="dispatched"}[1h])
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Over 5% of units dispatched in the last hour were recorded as lost"

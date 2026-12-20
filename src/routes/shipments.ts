@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import type { Deps } from "../app.js";
+import type { RouteDeps } from "../app.js";
 import { inSnapshot, inTransaction } from "../db/transaction.js";
 import { notFound } from "../errors.js";
 import { idSchema, parseId } from "../ids.js";
@@ -37,7 +37,7 @@ const storeCount = {
   },
 } as const;
 
-export function shipmentRoutes(app: FastifyInstance, { pool, today, minShelfLifeDays }: Deps): void {
+export function shipmentRoutes(app: FastifyInstance, { pool, today, minShelfLifeDays, metrics }: RouteDeps): void {
   const view = async (id: number) => {
     const shipment = await inSnapshot(pool, (db) => loadShipment(db, id));
     if (!shipment) throw notFound(`shipment ${id} does not exist`);
@@ -54,7 +54,8 @@ export function shipmentRoutes(app: FastifyInstance, { pool, today, minShelfLife
 
   app.post<{ Params: { id: string } }>("/shipments/:id/dispatch", async (request) => {
     const id = parseId(request.params.id, "shipment");
-    await inTransaction(pool, (db) => dispatchShipment(db, id, today(), minShelfLifeDays));
+    const units = await inTransaction(pool, (db) => dispatchShipment(db, id, today(), minShelfLifeDays));
+    metrics.unitsMoved.inc({ movement: "dispatched" }, units); // after the commit, never before
     return view(id);
   });
 
@@ -69,7 +70,9 @@ export function shipmentRoutes(app: FastifyInstance, { pool, today, minShelfLife
     { schema: { body: storeCount } },
     async (request) => {
       const id = parseId(request.params.id, "shipment");
-      await inTransaction(pool, (db) => receiveShipment(db, id, request.body.lines));
+      const { delivered, lost } = await inTransaction(pool, (db) => receiveShipment(db, id, request.body.lines));
+      metrics.unitsMoved.inc({ movement: "delivered" }, delivered);
+      metrics.unitsMoved.inc({ movement: "lost" }, lost);
       return view(id);
     },
   );
