@@ -214,13 +214,16 @@ What `GET /metrics` reports:
 |---|---|
 | `stock_units_moved_total{movement}` | Units received, dispatched, delivered and lost. Counted only after the database commit, so a rolled-back dispatch is never counted |
 | `stock_units{state}` | Units on shelves, reserved and on the road, read from the database at each scrape |
-| `stock_audit_ok` | 1 when every unit adds up (the same checks as `GET /audit/stock`), 0 when not |
+| `stock_audit_ok` | 1 when every unit adds up (the same checks as `GET /audit/stock`), 0 when not, NaN when the database couldn't be read |
+| `stock_db_up` | 1 when the database answered the scrape, 0 when not |
 | `stock_http_requests_total`, `stock_http_request_duration_seconds` | Requests and response times per endpoint. Labelled by route template (`/shipments/:id/dispatch`), never the raw URL, or every id would become a new series |
 | `stock_retryable_errors_total{reason}` | 503 "retry" answers: `lock_timeout`, `deadlock` or `pool_busy` |
 | `stock_db_pool_connections{state}` | Open and idle connections, and requests waiting for one |
 
-Alert rules (`monitoring/alerts.yml`): units don't add up, the API is down, many "retry" answers,
-over 5% of dispatched units lost in an hour.
+Alert rules (`monitoring/alerts.yml`): units don't add up, the database is down, the API is down,
+many "retry" answers, over 5% of dispatched units lost in an hour. Each rule has a unit test
+(`monitoring/alerts.test.yml`, run with `promtool test rules`) that feeds it made-up values and
+checks it fires when it should and stays quiet when it shouldn't.
 
 Two details worth knowing:
 
@@ -228,7 +231,20 @@ Two details worth knowing:
   estimates `increase()` from samples, and it first showed 41.4 lost lipsticks. Rates are fine
   as estimates; a stock count is not.
 - `/metrics` shows internal numbers. In a real deployment it belongs on an internal network,
-  not the public internet.
+  not the public internet. Prometheus and Grafana only listen on `127.0.0.1`.
+
+Bugs found by checking the monitoring, and fixed:
+
+| What happened | Fix |
+|---|---|
+| The "over 5% lost" alert could never fire: it compared `lost` with `dispatched`, and PromQL only compares series whose labels match, so the result was always empty. Found by its unit test (10% lost, no alert) | `sum()` on both sides |
+| With the database down, `/metrics` answered 500, so even the CPU and memory numbers vanished, and Prometheus would have reported the API itself as down | The database numbers are read separately; on failure `stock_db_up` is 0 and the scrape still succeeds. A `DatabaseDown` alert was added |
+| `stock_audit_ok` would have read 0 while the database was down, firing "units don't add up" as a false alarm | It reads NaN (unknown), which never equals 0. The dashboard shows "Unknown: no database" |
+| With all 10 connections busy, a scrape queued behind the requests and failed after the wait limit, just when the dashboard was needed | Metrics use a connection of their own, with short timeouts |
+| Prometheus lost its history whenever its container was recreated | It keeps it in a volume; CI recreates it and checks the old samples are still there |
+
+While fixing these I first cached the database reading for a second, so two quick scrapes could
+show an old audit result. Its test caught it, and the reading is now taken fresh on every scrape.
 
 GitHub Actions checks the setup on every push: `promtool` validates the config and alert rules,
 the stack runs with two minutes of traffic, every dashboard query must return data, the alert rules
@@ -241,7 +257,7 @@ Needs Node.js 24. Nothing else: the tests and `npm run db` start their own Postg
 
 ```bash
 npm install
-npm test            # 108 tests on a real PostgreSQL
+npm test            # 110 tests on a real PostgreSQL
 npm run typecheck
 
 npm run db          # a local PostgreSQL on port 5433 (data kept in .pg-local)
@@ -263,7 +279,7 @@ src/shipments/shipments.ts     create, dispatch, receive, cancel
 src/audit/reconcile.ts         the "every unit adds up" checks
 src/routes/                    HTTP endpoints and their input rules
 migrations/                    SQL schema, with CHECK constraints
-test/                          108 tests, including parallel ones
+test/                          110 tests, including parallel ones
 scripts/smoke.ts               end-to-end check over real HTTP
 src/metrics.ts                 Prometheus metrics
 monitoring/                    Prometheus config, alert rules, Grafana dashboard
