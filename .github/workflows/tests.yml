@@ -107,6 +107,7 @@ jobs:
           node monitoring/screenshot.mjs shots/dashboard.png
 
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: dashboard-screenshot
           path: shots/dashboard.png
